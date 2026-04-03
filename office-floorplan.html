@@ -1,0 +1,3194 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<!--
+  ╔══════════════════════════════════════════════════════════════╗
+  ║            OFFICE FLOOR PLAN TOOL  —  How to Use            ║
+  ╠══════════════════════════════════════════════════════════════╣
+  ║  1. Open this file in Chrome, Edge, or Firefox.             ║
+  ║  2. (Optional) Upload a PDF blueprint via the left sidebar.  ║
+  ║  3. Pick "Draw Room" (rectangle) or "Draw Polygon" in the   ║
+  ║     toolbar, then click-drag / click-click on the canvas.   ║
+  ║  4. Click any room to edit it in the right inspector panel.  ║
+  ║  5. Upload room photos, set capacity, write notes, etc.     ║
+  ║  6. Toggle "Isometric" for a 2.5-D perspective view.        ║
+  ║  7. Export room data as JSON; re-import it later.           ║
+  ║  Zoom : Ctrl + Wheel  |  Pan : Pan mode button or Alt+Drag  ║
+  ╚══════════════════════════════════════════════════════════════╝
+-->
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Office Floor Plan</title>
+
+  <!-- PDF.js 3.11.174 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- Konva 9.3.14 -->
+  <script src="https://unpkg.com/konva@9.3.14/konva.min.js"></script>
+
+  <style>
+    /* ── Reset & tokens ───────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #f4f5f7;
+      --surface:   #ffffff;
+      --surface2:  #f0f1f4;
+      --border:    #dde1e9;
+      --text:      #1a1d23;
+      --text2:     #5a6072;
+      --accent:    #4f46e5;
+      --accent-h:  #4338ca;
+      --danger:    #ef4444;
+      --success:   #10b981;
+      --shadow:    0 1px 3px rgba(0,0,0,.10), 0 1px 2px rgba(0,0,0,.06);
+      --shadow-md: 0 4px 12px rgba(0,0,0,.12);
+      --radius:    8px;
+      --sidebar-w: 256px;
+      --inspector-w: 300px;
+      --toolbar-h: 52px;
+      --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    [data-theme="dark"] {
+      --bg:        #0f1117;
+      --surface:   #1a1d26;
+      --surface2:  #22263a;
+      --border:    #2e3349;
+      --text:      #e8eaf0;
+      --text2:     #8b91a8;
+      --shadow:    0 1px 3px rgba(0,0,0,.40), 0 1px 2px rgba(0,0,0,.30);
+      --shadow-md: 0 4px 12px rgba(0,0,0,.45);
+    }
+
+    /* ── Layout ───────────────────────────────────────────── */
+    html, body { height: 100%; overflow: hidden; font-family: var(--font); color: var(--text); background: var(--bg); }
+
+    #app { display: flex; flex-direction: column; height: 100vh; }
+
+    #logo-bar {
+      height: 80px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      padding: 0 16px;
+      flex-shrink: 0;
+    }
+    #logo-bar svg { height: 64px; width: auto; display: block; }
+
+    #toolbar {
+      height: var(--toolbar-h);
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 12px;
+      flex-shrink: 0;
+      box-shadow: var(--shadow);
+      z-index: 20;
+    }
+
+    #workspace {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* ── Sidebar ──────────────────────────────────────────── */
+    #sidebar {
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+    .sidebar-section {
+      padding: 14px 14px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-section:last-child { border-bottom: none; }
+    .section-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: var(--text2);
+      margin-bottom: 10px;
+    }
+
+    /* ── Canvas area ──────────────────────────────────────── */
+    #canvas-area {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    #stage-wrapper {
+      width: 100%;
+      height: 100%;
+    }
+
+    #konva-container { width: 100%; height: 100%; }
+
+    /* ── Iso mode banner ──────────────────────────────────────── */
+    #iso-banner {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      background: rgba(79,70,229,.88);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: .04em;
+      text-align: center;
+      padding: 5px 12px;
+      pointer-events: none;
+      z-index: 10;
+    }
+    #iso-banner.hidden { display: none; }
+
+    #empty-state {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      pointer-events: none;
+      opacity: 1;
+      transition: opacity .3s;
+    }
+    #empty-state.hidden { opacity: 0; }
+    .empty-icon { font-size: 48px; opacity: .25; }
+    .empty-title { font-size: 15px; font-weight: 600; color: var(--text2); }
+    .empty-sub   { font-size: 13px; color: var(--text2); opacity: .7; text-align: center; max-width: 240px; }
+
+    /* ── Inspector ────────────────────────────────────────── */
+    #inspector {
+      width: var(--inspector-w);
+      flex-shrink: 0;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transform: translateX(100%);
+      transition: transform .25s cubic-bezier(.4,0,.2,1);
+      position: relative;
+    }
+    #inspector.open { transform: translateX(0); }
+
+    #inspector-header {
+      padding: 14px 16px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    #inspector-title {
+      flex: 1;
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #inspector-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px 80px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    #inspector-footer {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      padding: 10px 14px;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+    }
+
+    /* ── Form controls ────────────────────────────────────── */
+    .form-group { display: flex; flex-direction: column; gap: 4px; }
+    .form-label { font-size: 11px; font-weight: 600; color: var(--text2); text-transform: uppercase; letter-spacing: .04em; }
+    .form-input, .form-select, .form-textarea {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color .15s;
+      width: 100%;
+    }
+    .form-input:focus, .form-select:focus, .form-textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(79,70,229,.15);
+    }
+    .form-textarea { min-height: 68px; resize: vertical; }
+    .form-select { cursor: pointer; }
+    .color-row { display: flex; gap: 8px; align-items: center; }
+    .color-swatch-bar { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; }
+    .color-swatch {
+      width: 22px; height: 22px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform .1s, border-color .1s;
+    }
+    .color-swatch:hover { transform: scale(1.2); }
+    .color-swatch.active { border-color: var(--text); }
+    input[type="color"] { width: 30px; height: 28px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; padding: 1px 2px; background: var(--surface2); }
+
+    /* ── Photo gallery ────────────────────────────────────── */
+    .photo-section-hd {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .photo-section-hd .form-label { margin-bottom: 0; }
+    #photo-count { font-size: 11px; color: var(--text2); }
+
+    #photo-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .photo-thumb {
+      aspect-ratio: 1;
+      border-radius: 8px;
+      overflow: hidden;
+      position: relative;
+      cursor: pointer;
+      background: var(--surface2);
+      border: 2px solid transparent;
+      transition: transform .12s, border-color .15s;
+    }
+    .photo-thumb:hover  { transform: scale(1.04); }
+    .photo-thumb.is-primary { border-color: var(--accent); }
+    .photo-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    /* gradient overlay shown on hover */
+    .photo-overlay {
+      position: absolute; inset: 0;
+      background: linear-gradient(
+        to bottom,
+        rgba(0,0,0,.5) 0%,  transparent 38%,
+        transparent 62%,    rgba(0,0,0,.45) 100%
+      );
+      opacity: 0; transition: opacity .15s;
+      display: flex; flex-direction: column;
+      justify-content: space-between; padding: 4px;
+      pointer-events: none;
+    }
+    .photo-thumb:hover .photo-overlay { opacity: 1; pointer-events: auto; }
+    .photo-overlay-top,
+    .photo-overlay-bottom { display: flex; justify-content: space-between; align-items: flex-start; }
+
+    .photo-icon-btn {
+      background: rgba(0,0,0,.55);
+      color: #fff; border: none; border-radius: 50%;
+      width: 22px; height: 22px; font-size: 11px;
+      cursor: pointer; padding: 0;
+      display: flex; align-items: center; justify-content: center;
+      transition: background .1s; line-height: 1;
+    }
+    .photo-icon-btn:hover   { background: rgba(0,0,0,.8); }
+    .photo-icon-btn.is-star { background: var(--accent); }
+
+    .photo-primary-tag {
+      position: absolute; bottom: 4px; left: 4px;
+      background: var(--accent); color: #fff;
+      font-size: 8px; font-weight: 700; letter-spacing: .05em;
+      padding: 2px 5px; border-radius: 3px;
+      text-transform: uppercase; pointer-events: none;
+    }
+
+    .photo-empty-state {
+      grid-column: 1 / -1;
+      padding: 18px 12px; text-align: center;
+      color: var(--text2); font-size: 12px;
+      border: 1px dashed var(--border); border-radius: 8px;
+      line-height: 1.5;
+    }
+
+    /* ── Buttons ──────────────────────────────────────────── */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background .15s, border-color .15s, color .15s, box-shadow .15s;
+      font-family: var(--font);
+      white-space: nowrap;
+      user-select: none;
+    }
+    .btn-primary  { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .btn-primary:hover  { background: var(--accent-h); border-color: var(--accent-h); }
+    .btn-ghost   { background: transparent; color: var(--text2); border-color: var(--border); }
+    .btn-ghost:hover { background: var(--surface2); color: var(--text); }
+    .btn-danger  { background: transparent; color: var(--danger); border-color: var(--danger); }
+    .btn-danger:hover  { background: var(--danger); color: #fff; }
+    .btn-icon {
+      width: 34px; height: 34px;
+      padding: 0;
+      border-radius: 7px;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .btn-full { width: 100%; justify-content: center; }
+
+    /* toolbar mode group */
+    .tool-group { display: flex; gap: 2px; background: var(--surface2); border-radius: 8px; padding: 3px; }
+    .tool-btn {
+      display: flex; align-items: center; gap: 5px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: none;
+      background: transparent;
+      color: var(--text2);
+      font-size: 12px; font-weight: 500;
+      cursor: pointer;
+      transition: background .15s, color .15s;
+      font-family: var(--font);
+      white-space: nowrap;
+    }
+    .tool-btn:hover  { background: var(--surface); color: var(--text); }
+    .tool-btn.active { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: var(--shadow); }
+
+    .toolbar-sep { width: 1px; height: 26px; background: var(--border); margin: 0 6px; flex-shrink: 0; }
+    .toolbar-right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+
+    /* ── Range ────────────────────────────────────────────── */
+    .range-row { display: flex; align-items: center; gap: 8px; }
+    .range-label { font-size: 11px; color: var(--text2); min-width: 60px; }
+    .range-val   { font-size: 11px; color: var(--text2); min-width: 30px; text-align: right; }
+    input[type="range"] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+
+    /* ── Upload area ──────────────────────────────────────── */
+    .upload-zone {
+      border: 2px dashed var(--border);
+      border-radius: 8px;
+      padding: 16px 10px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+    }
+    .upload-zone:hover { border-color: var(--accent); background: rgba(79,70,229,.04); }
+    .upload-zone-icon { font-size: 24px; margin-bottom: 4px; }
+    .upload-zone-text { font-size: 12px; color: var(--text2); }
+    .upload-zone-sub  { font-size: 11px; color: var(--text2); opacity: .7; }
+    .pdf-name { font-size: 11px; color: var(--success); font-weight: 500; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* ── Zoom display ─────────────────────────────────────── */
+    #zoom-display { font-size: 11px; color: var(--text2); min-width: 38px; text-align: center; }
+
+    /* ── Toast ────────────────────────────────────────────── */
+    #toast-container {
+      position: fixed;
+      bottom: 20px; right: 20px;
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .toast {
+      background: var(--text);
+      color: var(--surface);
+      padding: 8px 14px;
+      border-radius: 7px;
+      font-size: 13px;
+      box-shadow: var(--shadow-md);
+      animation: slideUp .2s ease;
+    }
+    @keyframes slideUp { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+    /* ── Viewer mode (published HTML without #edit) ─────── */
+    /* Toolbar draw buttons */
+    .viewer-mode #btn-rect,
+    .viewer-mode #btn-poly,
+    /* Sidebar — Blueprint section */
+    .viewer-mode #upload-zone,
+    .viewer-mode #pdf-name,
+    .viewer-mode .pdf-opacity-row,
+    /* Sidebar — Data section */
+    .viewer-mode #btn-publish,
+    .viewer-mode #btn-export,
+    .viewer-mode label[for="import-input"],
+    .viewer-mode #import-input,
+    /* Inspector — editing controls */
+    .viewer-mode .color-row,
+    .viewer-mode #btn-delete-room,
+    .viewer-mode label[for="photo-input"],
+    .viewer-mode #photo-input { display: none !important; }
+
+    /* Inspector fields — visible but read-only in viewer mode */
+    .viewer-mode #inp-name,
+    .viewer-mode #inp-type,
+    .viewer-mode #inp-capacity,
+    .viewer-mode #inp-notes,
+    .viewer-mode #inp-email {
+      pointer-events: none;
+      background: var(--surface2);
+      color: var(--text2);
+      border-color: transparent;
+    }
+
+    /* ── Misc ─────────────────────────────────────────────── */
+    .hidden { display: none !important; }
+    .divider { height: 1px; background: var(--border); margin: 4px 0; }
+    #cursor-hint {
+      position: absolute;
+      bottom: 10px; left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0,0,0,.65);
+      color: #fff;
+      font-size: 12px;
+      padding: 4px 12px;
+      border-radius: 20px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity .2s;
+    }
+    #cursor-hint.visible { opacity: 1; }
+
+    /* ── Lightbox ─────────────────────────────────────────── */
+    #lightbox {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,.92);
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 14px; z-index: 500;
+    }
+    #lightbox.hidden { display: none; }
+
+    #lightbox-img-wrap {
+      position: relative;
+      display: flex; align-items: center; justify-content: center;
+    }
+    #lightbox-img {
+      max-width: 88vw; max-height: 76vh;
+      border-radius: 8px; display: block;
+      box-shadow: 0 8px 40px rgba(0,0,0,.6);
+    }
+
+    #lightbox-close {
+      position: fixed; top: 16px; right: 20px;
+      background: rgba(255,255,255,.1); border: none;
+      color: #fff; font-size: 20px; line-height: 1;
+      width: 36px; height: 36px; border-radius: 50%;
+      cursor: pointer; display: flex; align-items: center; justify-content: center;
+      transition: background .15s;
+    }
+    #lightbox-close:hover { background: rgba(255,255,255,.22); }
+
+    .lb-nav {
+      position: absolute; top: 50%; transform: translateY(-50%);
+      background: rgba(255,255,255,.12); border: none;
+      color: #fff; border-radius: 50%;
+      width: 46px; height: 46px; font-size: 24px;
+      cursor: pointer; display: flex; align-items: center; justify-content: center;
+      transition: background .15s; z-index: 2;
+    }
+    .lb-nav:hover    { background: rgba(255,255,255,.26); }
+    .lb-nav:disabled { opacity: .2; cursor: default; }
+    #lb-prev { left: -58px; }
+    #lb-next { right: -58px; }
+
+    #lightbox-footer {
+      display: flex; align-items: center; gap: 12px;
+      max-width: 88vw;
+    }
+    #lb-name {
+      color: rgba(255,255,255,.85); font-size: 13px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      flex: 1; min-width: 0;
+    }
+    #lb-counter { color: rgba(255,255,255,.45); font-size: 12px; flex-shrink: 0; }
+    #lb-primary-btn {
+      background: none; border: 1px solid rgba(255,255,255,.3);
+      color: rgba(255,255,255,.8); border-radius: 5px;
+      font-size: 11px; padding: 4px 10px; cursor: pointer;
+      transition: background .15s, border-color .15s;
+      font-family: var(--font); white-space: nowrap; flex-shrink: 0;
+    }
+    #lb-primary-btn:hover    { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.55); }
+    #lb-primary-btn.is-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+    /* ── Floor / section tabs ─────────────────────────────────── */
+    #floor-tabs {
+      display: flex;
+      gap: 4px;
+    }
+    .floor-tab {
+      flex: 1;
+      padding: 6px 4px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface2);
+      color: var(--text2);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: var(--font);
+      transition: background .12s, color .12s, border-color .12s;
+    }
+    .floor-tab:hover  { background: var(--surface); color: var(--text); }
+    .floor-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+    #section-tabs {
+      display: flex;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .section-tab {
+      flex: 1;
+      padding: 4px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text2);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: var(--font);
+      transition: background .12s, color .12s, border-color .12s;
+    }
+    .section-tab:hover  { background: var(--surface2); color: var(--text); }
+    .section-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); opacity: .8; }
+
+    .floor-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .floor-label-row .section-label { margin-bottom: 0; }
+    #active-floor-label {
+      font-size: 11px;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+  </style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ── Logo Bar ─────────────────────────────────────────── -->
+  <div id="logo-bar">
+    <svg width="398" height="80" viewBox="0 0 398 80" fill="none" xmlns="http://www.w3.org/2000/svg"><g clip-path="url(#clip0_9_177)"><path d="M85.5389 25.9297V31.133H71.5267V36.7948H84.4227V42.0352H71.5267V52.9536H64.7974V25.9297H85.5389Z" fill="#306BEA"/><path d="M89.8066 25.8945H95.6213V30.4796H89.8066V25.8945ZM89.8066 32.9388H95.6213V52.9555H89.8066V32.9388Z" fill="#306BEA"/><path d="M98.4878 32.9763H104.691C107.144 41.8546 107.565 43.6724 108.214 47.4932C109.015 43.0541 109.131 42.5585 110.323 37.8508L111.546 32.9531H117.594L111.124 52.9327H104.96L98.4878 32.9763Z" fill="#306BEA"/><path d="M139.047 47.8576C138.369 48.9483 137.558 49.9533 136.632 50.8448C134.569 52.7113 131.873 53.7255 129.092 53.6792C123.155 53.6792 118.984 49.8584 118.984 43.3421C118.984 38.5208 121.36 32.3172 129.245 32.3172C131.938 32.2338 134.545 33.2735 136.442 35.1909C139.047 37.9882 139.2 41.8901 139.276 44.1456H125.005C124.968 46.6373 126.38 49.1197 129.59 49.1197C132.799 49.1197 133.913 47.0101 134.64 45.5975L139.047 47.8576ZM133.186 40.4706C133.138 39.4309 132.748 38.4352 132.079 37.6363C131.299 36.9114 130.271 36.5155 129.206 36.5294C128.071 36.5247 126.989 36.9971 126.218 37.8285C125.581 38.581 125.172 39.4957 125.035 40.4729H133.186V40.4706Z" fill="#306BEA"/><path d="M144.118 27.1914H149.979V33.4321H153.844V37.0307H149.94V46.0225C149.94 47.2451 149.94 48.315 151.468 48.315L153.578 48.2386V52.8236C152.554 53.0112 151.517 53.113 150.477 53.1293C148.444 53.1293 146.23 53.0158 144.968 51.1725C144.167 49.9892 144.128 48.5674 144.128 46.657V36.9913H141.215V33.3881H144.125L144.118 27.1914Z" fill="#306BEA"/><path d="M163.596 35.0386C164.895 33.9317 166.317 33.0518 169.371 32.7461V37.9726L167.423 38.2782C164.589 38.7738 163.748 39.1952 163.748 41.724V52.955H157.887V32.9383H163.626L163.596 35.0386Z" fill="#306BEA"/><path d="M172.46 38.6381C172.435 36.9107 173.215 35.2712 174.57 34.199C176.404 32.7471 178.78 32.4414 181.116 32.4414C183.568 32.4414 189.52 33.0134 189.52 38.1796V49.8159C189.52 51.9625 189.633 52.2682 190.092 52.956H184.316V51.115C182.788 52.2219 181.139 53.4909 178.205 53.4909C173.62 53.4909 171.659 50.198 171.659 47.3798C171.659 44.1633 174.227 42.3293 175.869 41.6416C177.511 40.9538 181.262 40.2661 183.754 39.8076V38.7377C183.677 37.8207 183.601 36.2854 181.461 36.2854C178.856 36.2854 178.511 37.8902 178.36 38.6243L172.46 38.6381ZM179.924 44.652C178.93 45.034 177.395 45.606 177.395 47.1436C177.457 48.32 178.458 49.2254 179.634 49.1675C180.359 49.1467 181.063 48.9221 181.667 48.5191C183.615 47.2965 183.691 45.4624 183.737 43.3922L179.924 44.652Z" fill="#306BEA"/><path d="M200.167 34.7726C200.706 34.108 201.387 33.5731 202.161 33.2072C203.312 32.7209 204.548 32.4616 205.796 32.443C207.031 32.4176 208.253 32.6931 209.355 33.2442C211.465 34.3511 212 36.155 212 39.258V52.9576H206.148V41.7034C206.148 39.9088 206.111 39.2511 205.882 38.7162C205.405 37.7065 204.351 37.0975 203.237 37.1878C200.137 37.1878 200.137 39.6795 200.137 42.1619V52.9576H194.262V33.015H200.199L200.167 34.7726Z" fill="#306BEA"/><path d="M39.6235 39.7904H45.2043C45.6489 39.7997 46.0194 39.4454 46.0287 39.0008C46.031 38.8873 46.0101 38.7738 45.9661 38.6696L36.363 12.5326C36.2473 12.2131 35.9439 11.9977 35.6035 12H30.0019C29.5573 11.9977 29.1937 12.3566 29.1914 12.8036C29.1914 12.9008 29.2076 12.9958 29.2424 13.0861L38.8431 39.2578C38.9612 39.5843 39.2762 39.7997 39.6235 39.7904Z" fill="#306BEA"/><path d="M38.6162 67.5761H44.197C44.6416 67.5785 45.0051 67.2195 45.0075 66.7726C45.0075 66.6753 44.9913 66.5804 44.9565 66.4901L25.1552 12.5326C25.0394 12.2131 24.7361 12 24.3933 12H18.8195C18.3749 11.9977 18.0114 12.3566 18.009 12.8035C18.009 12.9008 18.0252 12.9957 18.06 13.0861L37.8567 67.0482C37.9748 67.3654 38.2781 67.5761 38.6162 67.5761Z" fill="#306BEA"/><path d="M27.6287 67.5756H33.2095C33.6541 67.5964 34.0315 67.2514 34.0524 66.8067C34.057 66.6979 34.0408 66.5914 34.0037 66.4895L24.3682 40.3178C24.2524 39.9982 23.9491 39.7829 23.6087 39.7852H18.0001C17.5555 39.7968 17.2035 40.1673 17.2151 40.6119C17.2174 40.7022 17.236 40.7925 17.2684 40.8782L26.8692 67.0499C26.9873 67.3648 27.2906 67.5756 27.6287 67.5756Z" fill="#306BEA"/><path d="M40.2976 13.093L44.7993 25.336C44.9151 25.6555 45.2184 25.8709 45.5589 25.8686H51.1396C51.5842 25.8709 51.9478 25.512 51.9501 25.065C51.9501 24.9678 51.9339 24.8728 51.8992 24.7825L47.3975 12.5326C47.2817 12.2131 46.9784 11.9977 46.638 12H41.0572C40.6126 11.9977 40.2467 12.3543 40.2444 12.8012C40.2444 12.9008 40.2606 13.0004 40.2976 13.093Z" fill="#306BEA"/><path d="M17.333 67.5775H22.9138C23.3584 67.5799 23.7219 67.2209 23.7243 66.774C23.7243 66.6767 23.708 66.5818 23.6733 66.4915L19.1462 54.2162C19.0304 53.8967 18.727 53.6813 18.3866 53.6836H12.8128C12.3682 53.6813 12.0023 54.0378 12 54.4847C12 54.5843 12.0162 54.6839 12.0533 54.7765L16.5549 67.0519C16.673 67.3738 16.988 67.5868 17.333 67.5775Z" fill="#306BEA"/></g><path d="M228.56 42H225.498V32.9647H228.621C229.518 32.9647 230.289 33.1456 230.933 33.5074C231.58 33.8662 232.077 34.3824 232.424 35.0559C232.771 35.7294 232.945 36.5353 232.945 37.4735C232.945 38.4147 232.77 39.2235 232.42 39.9C232.073 40.5765 231.571 41.0956 230.915 41.4574C230.262 41.8191 229.477 42 228.56 42ZM227.135 40.5838H228.48C229.11 40.5838 229.635 40.4691 230.055 40.2397C230.476 40.0074 230.792 39.6618 231.004 39.2029C231.215 38.7412 231.321 38.1647 231.321 37.4735C231.321 36.7824 231.215 36.2088 231.004 35.7529C230.792 35.2941 230.479 34.9515 230.064 34.725C229.652 34.4956 229.14 34.3809 228.529 34.3809H227.135V40.5838ZM236.5 42V32.9647H242.376V34.3368H238.137V36.7897H242.072V38.1618H238.137V40.6279H242.412V42H236.5ZM253.471 32.9647V42H252.015L247.758 35.8456H247.683V42H246.046V32.9647H247.511L251.764 39.1235H251.843V32.9647H253.471ZM258.464 32.9647L260.815 40.0765H260.908L263.255 32.9647H265.055L261.869 42H259.849L256.668 32.9647H258.464ZM268.245 42V32.9647H274.121V34.3368H269.882V36.7897H273.817V38.1618H269.882V40.6279H274.157V42H268.245ZM277.791 42V32.9647H281.179C281.874 32.9647 282.456 33.0853 282.926 33.3265C283.4 33.5676 283.757 33.9059 283.999 34.3412C284.243 34.7735 284.365 35.2779 284.365 35.8544C284.365 36.4338 284.241 36.9368 283.994 37.3632C283.75 37.7868 283.39 38.1147 282.913 38.3471C282.437 38.5765 281.851 38.6912 281.157 38.6912H278.744V37.3324H280.937C281.343 37.3324 281.675 37.2765 281.934 37.1647C282.193 37.05 282.384 36.8838 282.507 36.6662C282.634 36.4456 282.697 36.175 282.697 35.8544C282.697 35.5338 282.634 35.2603 282.507 35.0338C282.381 34.8044 282.188 34.6309 281.929 34.5132C281.671 34.3926 281.337 34.3324 280.928 34.3324H279.428V42H277.791ZM282.459 37.9059L284.696 42H282.869L280.672 37.9059H282.459ZM292.953 42V32.9647H298.741V34.3368H294.59V36.7897H298.344V38.1618H294.59V42H292.953ZM302.232 42V32.9647H303.869V40.6279H307.849V42H302.232ZM318.991 37.4824C318.991 38.4559 318.808 39.2897 318.444 39.9838C318.082 40.675 317.588 41.2044 316.961 41.5721C316.338 41.9397 315.631 42.1235 314.839 42.1235C314.048 42.1235 313.339 41.9397 312.713 41.5721C312.089 41.2015 311.595 40.6706 311.231 39.9794C310.869 39.2853 310.688 38.4529 310.688 37.4824C310.688 36.5088 310.869 35.6765 311.231 34.9853C311.595 34.2912 312.089 33.7603 312.713 33.3926C313.339 33.025 314.048 32.8412 314.839 32.8412C315.631 32.8412 316.338 33.025 316.961 33.3926C317.588 33.7603 318.082 34.2912 318.444 34.9853C318.808 35.6765 318.991 36.5088 318.991 37.4824ZM317.345 37.4824C317.345 36.7971 317.238 36.2191 317.023 35.7485C316.811 35.275 316.517 34.9176 316.141 34.6765C315.764 34.4324 315.331 34.3103 314.839 34.3103C314.348 34.3103 313.914 34.4324 313.538 34.6765C313.161 34.9176 312.866 35.275 312.651 35.7485C312.439 36.2191 312.333 36.7971 312.333 37.4824C312.333 38.1676 312.439 38.7471 312.651 39.2206C312.866 39.6912 313.161 40.0485 313.538 40.2926C313.914 40.5338 314.348 40.6544 314.839 40.6544C315.331 40.6544 315.764 40.5338 316.141 40.2926C316.517 40.0485 316.811 39.6912 317.023 39.2206C317.238 38.7471 317.345 38.1676 317.345 37.4824ZM330.612 37.4824C330.612 38.4559 330.429 39.2897 330.065 39.9838C329.703 40.675 329.209 41.2044 328.582 41.5721C327.959 41.9397 327.251 42.1235 326.46 42.1235C325.669 42.1235 324.96 41.9397 324.334 41.5721C323.71 41.2015 323.216 40.6706 322.851 39.9794C322.49 39.2853 322.309 38.4529 322.309 37.4824C322.309 36.5088 322.49 35.6765 322.851 34.9853C323.216 34.2912 323.71 33.7603 324.334 33.3926C324.96 33.025 325.669 32.8412 326.46 32.8412C327.251 32.8412 327.959 33.025 328.582 33.3926C329.209 33.7603 329.703 34.2912 330.065 34.9853C330.429 35.6765 330.612 36.5088 330.612 37.4824ZM328.966 37.4824C328.966 36.7971 328.859 36.2191 328.644 35.7485C328.432 35.275 328.138 34.9176 327.762 34.6765C327.385 34.4324 326.951 34.3103 326.46 34.3103C325.969 34.3103 325.535 34.4324 325.159 34.6765C324.782 34.9176 324.487 35.275 324.272 35.7485C324.06 36.2191 323.954 36.7971 323.954 37.4824C323.954 38.1676 324.06 38.7471 324.272 39.2206C324.487 39.6912 324.782 40.0485 325.159 40.2926C325.535 40.5338 325.969 40.6544 326.46 40.6544C326.951 40.6544 327.385 40.5338 327.762 40.2926C328.138 40.0485 328.432 39.6912 328.644 39.2206C328.859 38.7471 328.966 38.1676 328.966 37.4824ZM334.159 42V32.9647H337.547C338.242 32.9647 338.824 33.0853 339.294 33.3265C339.768 33.5676 340.125 33.9059 340.367 34.3412C340.611 34.7735 340.733 35.2779 340.733 35.8544C340.733 36.4338 340.609 36.9368 340.362 37.3632C340.118 37.7868 339.758 38.1147 339.281 38.3471C338.805 38.5765 338.219 38.6912 337.525 38.6912H335.112V37.3324H337.305C337.711 37.3324 338.043 37.2765 338.302 37.1647C338.561 37.05 338.752 36.8838 338.875 36.6662C339.002 36.4456 339.065 36.175 339.065 35.8544C339.065 35.5338 339.002 35.2603 338.875 35.0338C338.749 34.8044 338.556 34.6309 338.297 34.5132C338.039 34.3926 337.705 34.3324 337.296 34.3324H335.796V42H334.159ZM338.827 37.9059L341.064 42H339.237L337.04 37.9059H338.827ZM349.321 42V32.9647H352.709C353.403 32.9647 353.986 33.0941 354.456 33.3529C354.93 33.6118 355.287 33.9676 355.528 34.4206C355.772 34.8706 355.894 35.3824 355.894 35.9559C355.894 36.5353 355.772 37.05 355.528 37.5C355.284 37.95 354.924 38.3044 354.447 38.5632C353.971 38.8191 353.384 38.9471 352.687 38.9471H350.442V37.6015H352.467C352.872 37.6015 353.205 37.5309 353.464 37.3897C353.722 37.2485 353.914 37.0544 354.037 36.8074C354.164 36.5603 354.227 36.2765 354.227 35.9559C354.227 35.6353 354.164 35.3529 354.037 35.1088C353.914 34.8647 353.721 34.675 353.459 34.5397C353.2 34.4015 352.867 34.3324 352.458 34.3324H350.958V42H349.321ZM359.316 42V32.9647H360.953V40.6279H364.932V42H359.316ZM369.853 42H368.106L371.287 32.9647H373.307L376.493 42H374.746L372.332 34.8176H372.262L369.853 42ZM369.91 38.4574H374.675V39.7721H369.91V38.4574ZM387.108 32.9647V42H385.652L381.394 35.8456H381.319V42H379.683V32.9647H381.147L385.4 39.1235H385.48V32.9647H387.108Z" fill="#DB6645"/><path d="M328.652 47.4706V55H327.74V48.4265H327.696L325.858 49.6471V48.7206L327.74 47.4706H328.652ZM330.641 53.4559V52.7059L333.949 47.4706H334.494V48.6324H334.126L331.626 52.5882V52.6471H336.082V53.4559H330.641ZM334.185 55V53.2279V52.8787V47.4706H335.052V55H334.185ZM339.915 55.1029C339.362 55.1029 338.89 54.9522 338.5 54.6507C338.11 54.3468 337.813 53.9069 337.607 53.3309C337.401 52.7525 337.298 52.0539 337.298 51.2353C337.298 50.4216 337.401 49.7267 337.607 49.1507C337.815 48.5723 338.114 48.1311 338.504 47.8272C338.896 47.5208 339.366 47.3676 339.915 47.3676C340.464 47.3676 340.934 47.5208 341.324 47.8272C341.716 48.1311 342.015 48.5723 342.221 49.1507C342.429 49.7267 342.533 50.4216 342.533 51.2353C342.533 52.0539 342.43 52.7525 342.224 53.3309C342.018 53.9069 341.721 54.3468 341.331 54.6507C340.941 54.9522 340.469 55.1029 339.915 55.1029ZM339.915 54.2941C340.464 54.2941 340.891 54.0294 341.195 53.5C341.499 52.9706 341.651 52.2157 341.651 51.2353C341.651 50.5833 341.581 50.0282 341.441 49.5699C341.304 49.1115 341.105 48.7623 340.846 48.5221C340.588 48.2819 340.278 48.1618 339.915 48.1618C339.371 48.1618 338.946 48.4301 338.64 48.9669C338.333 49.5012 338.18 50.2574 338.18 51.2353C338.18 51.8873 338.249 52.4412 338.386 52.8971C338.523 53.3529 338.721 53.6998 338.978 53.9375C339.238 54.1752 339.55 54.2941 339.915 54.2941ZM346.577 47.4706V55H345.665V48.4265H345.621L343.783 49.6471V48.7206L345.665 47.4706H346.577ZM351.537 55V54.3382L355.596 48.2794H351.493V47.4706H356.684V48.1324L352.625 54.1912H356.728V55H351.537ZM361.699 52.6912V49.3529H362.566V55H361.699V54.0441H361.64C361.507 54.3309 361.301 54.5748 361.022 54.7757C360.743 54.9743 360.39 55.0735 359.963 55.0735C359.61 55.0735 359.297 54.9963 359.022 54.8419C358.748 54.685 358.532 54.4498 358.375 54.136C358.218 53.8199 358.14 53.4216 358.14 52.9412V49.3529H359.007V52.8824C359.007 53.2941 359.123 53.6225 359.353 53.8676C359.586 54.1127 359.882 54.2353 360.243 54.2353C360.458 54.2353 360.678 54.1801 360.901 54.0699C361.126 53.9596 361.315 53.7904 361.467 53.5625C361.621 53.3346 361.699 53.0441 361.699 52.6912ZM365.023 51.6029V55H364.155V49.3529H364.994V50.2353H365.067C365.199 49.9485 365.4 49.7181 365.67 49.5441C365.94 49.3676 366.288 49.2794 366.714 49.2794C367.097 49.2794 367.431 49.3578 367.718 49.5147C368.005 49.6691 368.228 49.9044 368.387 50.2206C368.546 50.5343 368.626 50.9314 368.626 51.4118V55H367.758V51.4706C367.758 51.027 367.643 50.6814 367.413 50.4338C367.182 50.1838 366.866 50.0588 366.464 50.0588C366.187 50.0588 365.94 50.1189 365.722 50.239C365.506 50.3591 365.335 50.5343 365.21 50.7647C365.085 50.9951 365.023 51.2745 365.023 51.6029ZM370.211 55V49.3529H371.079V55H370.211ZM370.653 48.4118C370.483 48.4118 370.338 48.3542 370.215 48.239C370.095 48.1238 370.035 47.9853 370.035 47.8235C370.035 47.6618 370.095 47.5233 370.215 47.4081C370.338 47.2929 370.483 47.2353 370.653 47.2353C370.822 47.2353 370.966 47.2929 371.086 47.4081C371.209 47.5233 371.27 47.6618 371.27 47.8235C371.27 47.9853 371.209 48.1238 371.086 48.239C370.966 48.3542 370.822 48.4118 370.653 48.4118ZM379.815 49.3529C379.771 48.9804 379.592 48.6912 379.278 48.4853C378.965 48.2794 378.58 48.1765 378.124 48.1765C377.791 48.1765 377.499 48.2304 377.249 48.3382C377.002 48.4461 376.808 48.5944 376.668 48.7831C376.531 48.9718 376.462 49.1863 376.462 49.4265C376.462 49.6275 376.51 49.8002 376.606 49.9449C376.704 50.087 376.829 50.2059 376.981 50.3015C377.133 50.3946 377.292 50.4718 377.459 50.5331C377.625 50.5919 377.778 50.6397 377.918 50.6765L378.683 50.8824C378.879 50.9338 379.097 51.0049 379.337 51.0956C379.58 51.1863 379.812 51.31 380.032 51.4669C380.255 51.6213 380.439 51.8199 380.584 52.0625C380.728 52.3051 380.801 52.6029 380.801 52.9559C380.801 53.3627 380.694 53.7304 380.481 54.0588C380.27 54.3873 379.961 54.6483 379.554 54.8419C379.15 55.0355 378.658 55.1324 378.08 55.1324C377.541 55.1324 377.074 55.0453 376.679 54.8713C376.287 54.6973 375.978 54.4547 375.753 54.1434C375.53 53.8321 375.403 53.4706 375.374 53.0588H376.315C376.34 53.3431 376.435 53.5784 376.602 53.7647C376.771 53.9485 376.984 54.0858 377.242 54.1765C377.502 54.2647 377.781 54.3088 378.08 54.3088C378.428 54.3088 378.74 54.2525 379.017 54.1397C379.294 54.0245 379.514 53.8652 379.676 53.6618C379.837 53.4559 379.918 53.2157 379.918 52.9412C379.918 52.6912 379.848 52.4877 379.709 52.3309C379.569 52.174 379.385 52.0466 379.157 51.9485C378.929 51.8505 378.683 51.7647 378.418 51.6912L377.492 51.4265C376.903 51.2574 376.438 51.0159 376.095 50.7022C375.752 50.3885 375.58 49.9779 375.58 49.4706C375.58 49.049 375.694 48.6814 375.922 48.3676C376.152 48.0515 376.461 47.8064 376.848 47.6324C377.238 47.4559 377.673 47.3676 378.153 47.3676C378.639 47.3676 379.07 47.4547 379.448 47.6287C379.825 47.8002 380.124 48.0355 380.345 48.3346C380.568 48.6336 380.685 48.973 380.698 49.3529H379.815ZM384.638 49.3529V50.0882H381.711V49.3529H384.638ZM382.564 48H383.432V53.3824C383.432 53.6275 383.468 53.8113 383.539 53.9338C383.612 54.0539 383.705 54.1348 383.818 54.1765C383.933 54.2157 384.055 54.2353 384.182 54.2353C384.278 54.2353 384.356 54.2304 384.417 54.2206C384.479 54.2083 384.528 54.1985 384.564 54.1912L384.741 54.9706C384.682 54.9926 384.6 55.0147 384.494 55.0368C384.389 55.0613 384.256 55.0735 384.094 55.0735C383.849 55.0735 383.608 55.0208 383.373 54.9154C383.14 54.81 382.947 54.6495 382.792 54.4338C382.64 54.2181 382.564 53.9461 382.564 53.6176V48ZM386.575 55.0588C386.394 55.0588 386.238 54.9939 386.108 54.864C385.979 54.7341 385.914 54.5784 385.914 54.3971C385.914 54.2157 385.979 54.06 386.108 53.9301C386.238 53.8002 386.394 53.7353 386.575 53.7353C386.757 53.7353 386.912 53.8002 387.042 53.9301C387.172 54.06 387.237 54.2157 387.237 54.3971C387.237 54.5172 387.206 54.6275 387.145 54.7279C387.086 54.8284 387.007 54.9093 386.906 54.9706C386.808 55.0294 386.698 55.0588 386.575 55.0588Z" fill="#DB6645"/><defs><clipPath id="clip0_9_177"><rect width="200" height="56" fill="white" transform="translate(12 12)"/></clipPath></defs></svg>
+  </div>
+
+  <!-- ── Top Toolbar ──────────────────────────────────────── -->
+  <header id="toolbar" role="toolbar" aria-label="Drawing tools">
+    <!-- Mode group -->
+    <div class="tool-group" role="group" aria-label="Interaction mode">
+      <button class="tool-btn active" id="btn-select" data-mode="select" title="Select / move rooms (V)">
+        ▲ Select
+      </button>
+      <button class="tool-btn" id="btn-pan" data-mode="pan" title="Pan the canvas (H)">
+        ✋ Pan
+      </button>
+      <button class="tool-btn" id="btn-rect" data-mode="draw-rect" title="Draw a rectangular room (R)">
+        ▭ Draw Room
+      </button>
+      <button class="tool-btn" id="btn-poly" data-mode="draw-poly" title="Draw a polygon room (P)">
+        ⬠ Draw Polygon
+      </button>
+    </div>
+
+    <div class="toolbar-sep"></div>
+
+    <button class="btn btn-ghost btn-icon" id="btn-iso"  title="Toggle isometric 2.5D view (I)" aria-pressed="false">⧉</button>
+    <button class="btn btn-ghost btn-icon" id="btn-snap" title="Toggle 8 px grid snapping (S)"  aria-pressed="false">⊞</button>
+
+    <div class="toolbar-right">
+      <!-- Zoom controls -->
+      <button class="btn btn-ghost btn-icon" id="btn-zoom-out" title="Zoom out (-)">−</button>
+      <span id="zoom-display">100%</span>
+      <button class="btn btn-ghost btn-icon" id="btn-zoom-in" title="Zoom in (+)">+</button>
+      <button class="btn btn-ghost" id="btn-fit" title="Fit to screen (F)">Fit</button>
+      <button class="btn btn-ghost" id="btn-reset-view" title="Reset view">Reset</button>
+
+      <div class="toolbar-sep"></div>
+
+      <!-- Theme toggle -->
+      <button class="btn btn-ghost btn-icon" id="btn-theme" title="Toggle dark/light mode">☀</button>
+    </div>
+  </header>
+
+  <!-- ── Workspace ─────────────────────────────────────────── -->
+  <div id="workspace">
+
+    <!-- ── Left Sidebar ──────────────────────────────────── -->
+    <aside id="sidebar" aria-label="Controls">
+
+      <!-- Floor selector -->
+      <div class="sidebar-section">
+        <div class="floor-label-row">
+          <span class="section-label">Floor</span>
+          <span id="active-floor-label">Floor 1</span>
+        </div>
+        <div id="floor-tabs">
+          <button class="floor-tab active" data-floor="f1">1</button>
+          <button class="floor-tab"        data-floor="f2">2</button>
+          <button class="floor-tab"        data-floor="f3">3</button>
+        </div>
+        <div id="section-tabs" class="hidden"></div>
+      </div>
+
+      <!-- Blueprint (per active floor/section) -->
+      <div class="sidebar-section">
+        <div class="section-label">Blueprint</div>
+        <label class="upload-zone" for="pdf-input" id="upload-zone" role="button">
+          <div class="upload-zone-icon">📄</div>
+          <div class="upload-zone-text">Upload PDF</div>
+          <div class="upload-zone-sub">Click to browse</div>
+          <div class="pdf-name hidden" id="pdf-name"></div>
+        </label>
+        <input type="file" id="pdf-input" accept="application/pdf" class="hidden" aria-label="Upload PDF blueprint" />
+
+        <div class="range-row" style="margin-top:10px">
+          <span class="range-label">Opacity</span>
+          <input type="range" id="pdf-opacity" min="0" max="100" value="85" aria-label="PDF opacity" />
+          <span class="range-val" id="pdf-opacity-val">85%</span>
+        </div>
+      </div>
+
+      <!-- View -->
+      <div class="sidebar-section">
+        <div class="section-label">View</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <button class="btn btn-ghost btn-full" id="btn-fit-s">⊡ Fit to Screen</button>
+          <button class="btn btn-ghost btn-full" id="btn-reset-s">↺ Reset View</button>
+        </div>
+      </div>
+
+      <!-- Rooms list -->
+      <div class="sidebar-section" style="flex:1">
+        <div class="section-label">Rooms (<span id="room-count">0</span>)</div>
+        <div id="room-list" style="display:flex;flex-direction:column;gap:3px"></div>
+      </div>
+
+      <!-- Import / Export / Publish -->
+      <div class="sidebar-section">
+        <div class="section-label">Data</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <button class="btn btn-primary btn-full" id="btn-publish">🌐 Publish to HTML</button>
+          <button class="btn btn-ghost btn-full" id="btn-export">⬇ Export JSON</button>
+          <label class="btn btn-ghost btn-full" for="import-input" role="button" style="cursor:pointer">⬆ Import JSON</label>
+          <input type="file" id="import-input" accept="application/json" class="hidden" aria-label="Import JSON" />
+        </div>
+      </div>
+    </aside>
+
+    <!-- ── Canvas Area ─────────────────────────────────────── -->
+    <main id="canvas-area" aria-label="Floor plan canvas">
+      <div id="stage-wrapper">
+        <div id="konva-container"></div>
+      </div>
+
+      <!-- Iso presentation banner -->
+      <div id="iso-banner" class="hidden">⧉ Presentation View — editing disabled. Press I to return to 2D.</div>
+
+      <!-- Empty state -->
+      <div id="empty-state" aria-live="polite">
+        <div class="empty-icon">🏢</div>
+        <div class="empty-title">Your floor plan is empty</div>
+        <div class="empty-sub">Upload a PDF blueprint or start drawing rooms using the toolbar above.</div>
+      </div>
+
+      <!-- Cursor hint -->
+      <div id="cursor-hint"></div>
+    </main>
+
+    <!-- ── Right Inspector ─────────────────────────────────── -->
+    <aside id="inspector" aria-label="Room details">
+      <div id="inspector-header">
+        <div id="inspector-color-dot" style="width:12px;height:12px;border-radius:50%;flex-shrink:0"></div>
+        <div id="inspector-title">Room Details</div>
+        <button class="btn btn-ghost btn-icon" id="btn-close-inspector" title="Close inspector" aria-label="Close inspector">✕</button>
+      </div>
+
+      <div id="inspector-body">
+        <!-- Room Name -->
+        <div class="form-group">
+          <label class="form-label" for="inp-name">Room Name</label>
+          <input class="form-input" id="inp-name" type="text" placeholder="e.g. Conference Room A" autocomplete="off" />
+        </div>
+
+        <!-- Room Type -->
+        <div class="form-group">
+          <label class="form-label" for="inp-type">Room Type</label>
+          <select class="form-select" id="inp-type">
+            <option value="office">Office</option>
+            <option value="conference">Conference Room</option>
+            <option value="open-space">Open Space</option>
+            <option value="kitchen">Kitchen / Break Room</option>
+            <option value="bathroom">Bathroom</option>
+            <option value="lobby">Lobby / Reception</option>
+            <option value="storage">Storage</option>
+            <option value="server-room">Server Room</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+
+        <!-- Capacity -->
+        <div class="form-group">
+          <label class="form-label" for="inp-capacity">Capacity</label>
+          <input class="form-input" id="inp-capacity" type="number" min="0" placeholder="e.g. 12" />
+        </div>
+
+        <!-- Color -->
+        <div class="form-group">
+          <label class="form-label">Color</label>
+          <div class="color-row">
+            <div class="color-swatch-bar" id="color-swatches"></div>
+            <input type="color" id="inp-color-custom" title="Custom color" aria-label="Custom color" />
+          </div>
+        </div>
+
+        <!-- Notes -->
+        <div class="form-group">
+          <label class="form-label" for="inp-notes">Notes</label>
+          <textarea class="form-textarea" id="inp-notes" placeholder="Add notes about this room…"></textarea>
+        </div>
+
+        <!-- Calendar Resource Email -->
+        <div class="form-group">
+          <label class="form-label" for="inp-email">Calendar Resource Email</label>
+          <input class="form-input" id="inp-email" type="email" placeholder="conf-a@company.com" autocomplete="off" />
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Photos -->
+        <div class="form-group">
+          <div class="photo-section-hd">
+            <span class="form-label">Photos</span>
+            <span id="photo-count"></span>
+          </div>
+          <div id="photo-grid"></div>
+          <label class="btn btn-ghost btn-full" for="photo-input" role="button" style="margin-top:8px;cursor:pointer">
+            + Add Photos
+          </label>
+          <input type="file" id="photo-input" accept="image/*" multiple class="hidden" aria-label="Upload room photos" />
+        </div>
+      </div>
+
+      <div id="inspector-footer">
+        <button class="btn btn-danger btn-full" id="btn-delete-room">🗑 Delete Room</button>
+      </div>
+    </aside>
+  </div><!-- /workspace -->
+</div><!-- /app -->
+
+<!-- Toast container -->
+<div id="toast-container" aria-live="polite"></div>
+
+<!-- Embedded data — empty in editor mode; populated by Publish to create a self-contained file -->
+<script id="embedded-data" type="application/json"></script>
+
+<!-- Lightbox -->
+<div id="lightbox" class="hidden" role="dialog" aria-modal="true" aria-label="Photo preview">
+  <button id="lightbox-close" aria-label="Close">✕</button>
+  <div id="lightbox-img-wrap">
+    <button class="lb-nav" id="lb-prev" aria-label="Previous photo">‹</button>
+    <img id="lightbox-img" src="" alt="Room photo" />
+    <button class="lb-nav" id="lb-next" aria-label="Next photo">›</button>
+  </div>
+  <div id="lightbox-footer">
+    <span id="lb-name"></span>
+    <span id="lb-counter"></span>
+    <button id="lb-primary-btn">☆ Set as primary</button>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     JAVASCRIPT
+     ══════════════════════════════════════════════════════════ -->
+<script>
+'use strict';
+
+/* ── 1. Constants ────────────────────────────────────────── */
+const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+
+const PALETTE = [
+  '#4f46e5','#0ea5e9','#10b981','#f59e0b',
+  '#ef4444','#8b5cf6','#ec4899','#f97316',
+  '#14b8a6','#84cc16'
+];
+const WALL_DEPTH    = 20;
+const ROOM_ALPHA    = 0.28;
+const HOVER_ALPHA   = 0.45;
+const SELECT_ALPHA  = 0.58;
+const MIN_ZOOM      = 0.05;
+const MAX_ZOOM      = 8;
+const SNAP_GRID     = 8;    // px grid for snapping
+const CORNER_R      = 6;    // corner handle radius
+const EDGE_R        = 4;    // edge-midpoint handle radius
+const VERT_R        = 6;    // polygon vertex handle radius
+
+// ── Floor / section definitions ───────────────────────────
+// Each entry is one independent canvas (own PDF + rooms).
+// Floor 3 has two sections; floors 1 & 2 have one each.
+const SECTIONS = [
+  { id: 'f1',  floorId: 'f1', floorLabel: 'Floor 1', sectionLabel: null },
+  { id: 'f2a', floorId: 'f2', floorLabel: 'Floor 2', sectionLabel: 'Section A' },
+  { id: 'f2b', floorId: 'f2', floorLabel: 'Floor 2', sectionLabel: 'Section B' },
+  { id: 'f3a', floorId: 'f3', floorLabel: 'Floor 3', sectionLabel: 'Section A' },
+  { id: 'f3b', floorId: 'f3', floorLabel: 'Floor 3', sectionLabel: 'Section B' },
+];
+
+// Per-section persistent state (rooms + PDF snapshot + saved viewport)
+const sectionData = {};
+SECTIONS.forEach(s => {
+  sectionData[s.id] = {
+    rooms:        [],
+    pdfOffscreen: null,   // rendered <canvas> element kept alive between switches
+    pdfNatW:      0,
+    pdfNatH:      0,
+    pdfOpacity:   0.85,
+    pdfName:      null,
+    pdfX:         null,   // saved canvas position of the PDF image
+    pdfY:         null,
+    pdfW:         null,
+    pdfH:         null,
+    stageX:       0,
+    stageY:       0,
+    stageScale:   1,
+  };
+});
+let activeSectionId = 'f1';
+
+// ── Isometric presentation-mode constants ─────────────────
+// Adjust these to tune the 3/4-down look without touching
+// any other code.
+const ISO = {
+  SCALE_Y:         0.55,   // vertical compression (lower = steeper angle)
+  SKEW_X:          0.30,   // horizontal lean (cabinet projection)
+  WALL_H:          30,     // wall extrusion height in floor-plan px
+  FLOOR_ALPHA:     0.72,   // floor polygon fill opacity in iso mode
+  SHADOW_BLUR:     18,
+  SHADOW_OPACITY:  0.40,
+  SHADOW_OFFSET_Y: 7,
+};
+
+/* ── 2. State ────────────────────────────────────────────── */
+const state = {
+  rooms: [],
+  selectedId: null,
+  hoveredId:  null,
+  mode:       'select',  // 'select' | 'pan' | 'draw-rect' | 'draw-poly'
+  viewMode:   '2d',      // '2d' | 'iso'
+  theme:      'light',
+  pdfOpacity: 0.85,
+  pdfLoaded:  false,
+  snapping:   false,
+  drawing: {
+    polyPoints:  [],
+    rectStart:   null,
+    previewLine: null,
+    previewRect: null,
+    dots:        []
+  }
+};
+let _colorCursor = 0;
+function nextColor() { return PALETTE[_colorCursor++ % PALETTE.length]; }
+
+/* ── 3. Utilities ────────────────────────────────────────── */
+function uid() {
+  return 'room_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+function hexToRgba(hex, a) {
+  const r = parseInt(hex.slice(1,3),16);
+  const g = parseInt(hex.slice(3,5),16);
+  const b = parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+function darken(hex, amt) {
+  const clamp = v => Math.max(0, Math.min(255, v));
+  const r = clamp(parseInt(hex.slice(1,3),16) - amt);
+  const g = clamp(parseInt(hex.slice(3,5),16) - amt);
+  const b = clamp(parseInt(hex.slice(5,7),16) - amt);
+  return '#' + [r,g,b].map(v => v.toString(16).padStart(2,'0')).join('');
+}
+
+function polygonCentroid(pts) {
+  let x = 0, y = 0, n = pts.length / 2;
+  for (let i = 0; i < pts.length; i += 2) { x += pts[i]; y += pts[i+1]; }
+  return { x: x/n, y: y/n };
+}
+
+function stagePointer() {
+  const t = stage.getAbsoluteTransform().copy();
+  t.invert();
+  const p = stage.getPointerPosition();
+  return p ? t.point(p) : { x: 0, y: 0 };
+}
+
+// Snap a single coordinate value to the grid when snapping is on.
+function snap(v) {
+  return state.snapping ? Math.round(v / SNAP_GRID) * SNAP_GRID : v;
+}
+// Snap a {x,y} point.
+function snapPt(p) { return { x: snap(p.x), y: snap(p.y) }; }
+
+// Convert a content-space {x,y} to absolute screen coords (for dragBoundFunc).
+function toAbsolute(contentPt) {
+  return stage.getAbsoluteTransform().point(contentPt);
+}
+
+// Axis-aligned bounding box of a flat [x,y,x,y…] points array.
+function getBoundingBox(pts) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i += 2) {
+    if (pts[i]   < minX) minX = pts[i];
+    if (pts[i]   > maxX) maxX = pts[i];
+    if (pts[i+1] < minY) minY = pts[i+1];
+    if (pts[i+1] > maxY) maxY = pts[i+1];
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function toast(msg, duration = 2500) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  document.getElementById('toast-container').appendChild(el);
+  setTimeout(() => el.remove(), duration);
+}
+
+/* ── 4. Konva Setup ──────────────────────────────────────── */
+const canvasArea = document.getElementById('canvas-area');
+const stageWrapper = document.getElementById('stage-wrapper');
+
+const stage = new Konva.Stage({
+  container: 'konva-container',
+  width:  canvasArea.clientWidth,
+  height: canvasArea.clientHeight,
+});
+
+const bgLayer      = new Konva.Layer({ listening: false });
+const wallLayer    = new Konva.Layer({ listening: false });
+const roomLayer    = new Konva.Layer();
+const editLayer    = new Konva.Layer();   // vertex / resize handles
+const drawingLayer = new Konva.Layer({ listening: false });
+
+stage.add(bgLayer, wallLayer, roomLayer, editLayer, drawingLayer);
+
+// Keep stage sized to container; refit PDF only when no rooms are drawn yet
+// (avoids room/PDF drift after the user has started annotating).
+const resizeObserver = new ResizeObserver(() => {
+  stage.width(canvasArea.clientWidth);
+  stage.height(canvasArea.clientHeight);
+  if (state.rooms.length === 0) layoutPdfImage();
+  stage.batchDraw();
+});
+resizeObserver.observe(canvasArea);
+
+/* ── 5. Section Switching ────────────────────────────────── */
+
+// Snapshot current canvas state into sectionData for the active section.
+function saveSection(id) {
+  const s = sectionData[id];
+  // state.rooms IS s.rooms (shared reference via loadSection), no copy needed.
+  s.pdfOffscreen = pdfOffscreen;
+  s.pdfNatW      = pdfNatW;
+  s.pdfNatH      = pdfNatH;
+  s.pdfOpacity   = state.pdfOpacity;
+  s.stageX       = stage.x();
+  s.stageY       = stage.y();
+  s.stageScale   = stage.scaleX();
+  if (pdfBgImage) {
+    s.pdfX = pdfBgImage.x();
+    s.pdfY = pdfBgImage.y();
+    s.pdfW = pdfBgImage.width();
+    s.pdfH = pdfBgImage.height();
+  }
+}
+
+// Restore a section's state onto the canvas.
+function loadSection(id) {
+  const s = sectionData[id];
+
+  // Cancel any in-progress drawing, clear selection.
+  cancelDrawing();
+  if (state.selectedId) { closeInspector(); clearEditHandles(); }
+  state.selectedId = null;
+  state.hoveredId  = null;
+
+  // Clear all layers.
+  roomLayer.destroyChildren();
+  wallLayer.destroyChildren();
+  editLayer.destroyChildren();
+  bgLayer.destroyChildren();
+
+  // Point state.rooms at this section's array (shared reference).
+  state.rooms      = s.rooms;
+  state.pdfLoaded  = !!s.pdfOffscreen;
+  state.pdfOpacity = s.pdfOpacity;
+
+  // Restore PDF background.
+  pdfOffscreen = s.pdfOffscreen;
+  pdfNatW      = s.pdfNatW;
+  pdfNatH      = s.pdfNatH;
+  if (pdfOffscreen) {
+    if (pdfBgImage) pdfBgImage.destroy();
+    pdfBgImage = new Konva.Image({
+      image: pdfOffscreen, opacity: s.pdfOpacity,
+      listening: false, x: 0, y: 0, width: 0, height: 0,
+    });
+    bgLayer.add(pdfBgImage);
+    if (s.pdfX !== null) {
+      // Restore exact saved position so rooms stay aligned with the PDF.
+      pdfBgImage.setAttrs({ x: s.pdfX, y: s.pdfY, width: s.pdfW, height: s.pdfH });
+      bgLayer.batchDraw();
+    } else {
+      layoutPdfImage();
+    }
+  } else {
+    pdfBgImage = null;
+  }
+
+  // Render rooms.
+  s.rooms.forEach(room => renderRoomShape(room));
+
+  // Always fit to screen so the floor plan fills the window on any display.
+  setTimeout(fitToScreen, 30);
+
+  // Sync sidebar PDF controls.
+  const opPct = Math.round(s.pdfOpacity * 100);
+  document.getElementById('pdf-opacity').value       = opPct;
+  document.getElementById('pdf-opacity-val').textContent = opPct + '%';
+  const nameEl = document.getElementById('pdf-name');
+  if (s.pdfName) {
+    nameEl.textContent = '✓ ' + s.pdfName;
+    nameEl.classList.remove('hidden');
+  } else {
+    nameEl.classList.add('hidden');
+  }
+
+  updateRoomList();
+  updateEmptyState();
+  updateZoomDisplay();
+  stage.batchDraw();
+}
+
+function switchSection(newId) {
+  if (newId === activeSectionId) return;
+  saveSection(activeSectionId);
+  activeSectionId = newId;
+  loadSection(newId);
+  updateFloorUI();
+  debouncedPersist();
+}
+
+// Sync floor-tab + section-tab active states and the label.
+function updateFloorUI() {
+  const cur = SECTIONS.find(s => s.id === activeSectionId);
+
+  // Floor-level label
+  const label = cur.sectionLabel
+    ? `${cur.floorLabel} · ${cur.sectionLabel}`
+    : cur.floorLabel;
+  document.getElementById('active-floor-label').textContent = label;
+
+  // Floor tabs
+  document.querySelectorAll('.floor-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.floor === cur.floorId);
+  });
+
+  // Section sub-tabs — rebuild for floors that have multiple sections.
+  const secTabs   = document.getElementById('section-tabs');
+  const floorSecs = SECTIONS.filter(s => s.floorId === cur.floorId && s.sectionLabel);
+  if (floorSecs.length > 1) {
+    secTabs.innerHTML = floorSecs.map(s =>
+      `<button class="section-tab${s.id === activeSectionId ? ' active' : ''}" data-section="${s.id}">${s.sectionLabel}</button>`
+    ).join('');
+    secTabs.querySelectorAll('.section-tab').forEach(btn => {
+      btn.addEventListener('click', () => switchSection(btn.dataset.section));
+    });
+    secTabs.classList.remove('hidden');
+  } else {
+    secTabs.innerHTML = '';
+    secTabs.classList.add('hidden');
+  }
+}
+
+// Per-floor default section overrides (null = use first section).
+const FLOOR_DEFAULT_SECTION = { f2: 'f2b' };
+
+// Floor-tab click handlers
+document.querySelectorAll('.floor-tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const floorId   = btn.dataset.floor;
+    const floorSecs = SECTIONS.filter(s => s.floorId === floorId);
+    if (floorSecs.length > 1) {
+      // Stay on current section if already on this floor, else use override or first.
+      const target = floorSecs.find(s => s.id === activeSectionId)
+        ? activeSectionId
+        : (FLOOR_DEFAULT_SECTION[floorId] ?? floorSecs[0].id);
+      switchSection(target);
+    } else {
+      switchSection(floorSecs[0].id);
+    }
+  });
+});
+
+/* ── 6. PDF Module ───────────────────────────────────────── */
+
+// Module-level PDF state — kept across resizes so we can re-layout without
+// re-rasterising.
+let pdfBgImage  = null;  // Konva.Image node in bgLayer
+let pdfNatW     = 0;     // natural page width  at scale=1 (PDF user-space units)
+let pdfNatH     = 0;     // natural page height at scale=1
+let pdfOffscreen = null; // high-res rasterised <canvas> (kept alive for Konva)
+
+// Repositions and resizes the Konva.Image to fill the current stage with 5 %
+// padding on each side, preserving the PDF's aspect ratio.  Operates purely on
+// Konva layout properties — no re-rasterisation needed.
+function layoutPdfImage() {
+  if (!pdfBgImage || !pdfNatW || !pdfNatH) return;
+  const sw = stage.width();
+  const sh = stage.height();
+  const fitScale = Math.min(sw / pdfNatW, sh / pdfNatH) * 0.95;
+  const dispW = pdfNatW * fitScale;
+  const dispH = pdfNatH * fitScale;
+  pdfBgImage.setAttrs({
+    x:      (sw - dispW) / 2,
+    y:      (sh - dispH) / 2,
+    width:  dispW,
+    height: dispH,
+  });
+  bgLayer.batchDraw();
+}
+
+async function loadPdf(file) {
+  // Build an object URL for the File; PDF.js accepts the { url } options object
+  // which ensures range-request and worker message headers are set correctly.
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const loadingTask = pdfjsLib.getDocument({ url: objectUrl });
+    const pdf  = await loadingTask.promise;
+    const page = await pdf.getPage(1);
+
+    // ── Natural page dimensions (PDF user-space units at scale 1) ────────
+    const vp1  = page.getViewport({ scale: 1 });
+    pdfNatW = vp1.width;
+    pdfNatH = vp1.height;
+
+    // ── Rasterise at device-pixel quality (DPI-aware) ─────────────────────
+    // Render at 2× the device pixel ratio so the bitmap looks sharp on
+    // Retina/HiDPI screens.  Cap at 8 192 px on the longer edge to stay
+    // within browser canvas memory limits.
+    const dpr         = window.devicePixelRatio || 1;
+    const maxPx       = 8192;
+    const renderScale = Math.min(dpr * 2, maxPx / Math.max(pdfNatW, pdfNatH));
+    const renderVp    = page.getViewport({ scale: renderScale });
+
+    pdfOffscreen        = document.createElement('canvas');
+    pdfOffscreen.width  = Math.floor(renderVp.width);
+    pdfOffscreen.height = Math.floor(renderVp.height);
+    const ctx = pdfOffscreen.getContext('2d');
+
+    // Render is fully awaited before the object URL is revoked below.
+    await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+
+    // ── Build the Konva image node ─────────────────────────────────────────
+    // width / height are set by layoutPdfImage() — we pass 0 here so that
+    // Konva doesn't briefly flash the image at the wrong size.
+    if (pdfBgImage) pdfBgImage.destroy();
+    pdfBgImage = new Konva.Image({
+      image:     pdfOffscreen,
+      x:         0, y: 0, width: 0, height: 0,
+      opacity:   state.pdfOpacity,
+      listening: false,
+    });
+
+    bgLayer.destroyChildren();
+    bgLayer.add(pdfBgImage);
+
+    // ── Position the image, reset any previous zoom/pan, then fit ─────────
+    // Reset the stage transform so layoutPdfImage() works in raw pixel space,
+    // then call fitToScreen() to zoom/pan the content into view cleanly.
+    stage.scale({ x: 1, y: 1 });
+    stage.position({ x: 0, y: 0 });
+    layoutPdfImage();
+    fitToScreen();
+
+    state.pdfLoaded = true;
+    // Persist the rendered PDF to IndexedDB so it survives page reloads.
+    dbSavePdf(activeSectionId, file.name, pdfNatW, pdfNatH, pdfOffscreen)
+      .catch(err => console.warn('PDF DB save failed:', err));
+    sectionData[activeSectionId].pdfName = file.name;
+    document.getElementById('pdf-name').textContent = '✓ ' + file.name;
+    document.getElementById('pdf-name').classList.remove('hidden');
+    toast('Blueprint loaded — start drawing rooms over the blueprint');
+  } catch (e) {
+    toast('Failed to load PDF: ' + e.message);
+    console.error(e);
+  } finally {
+    // Safe to revoke here: page.render() has already resolved, meaning PDF.js
+    // has finished fetching all data it needs from the object URL.
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function setPdfOpacity(v) {
+  state.pdfOpacity = v;
+  sectionData[activeSectionId].pdfOpacity = v;
+  if (pdfBgImage) { pdfBgImage.opacity(v); bgLayer.batchDraw(); }
+  debouncedPersist();
+}
+
+/* ── 6. Room CRUD ────────────────────────────────────────── */
+function createRoom(partial = {}) {
+  return {
+    id:                    uid(),
+    roomName:              'Unnamed Room',
+    roomType:              'office',
+    polygonPoints:         [],
+    color:                 nextColor(),
+    notes:                 '',
+    photos:                [],
+    capacity:              0,
+    calendarResourceEmail: '',
+    isRect:                false,
+    primaryPhotoId:        null,    // id of the primary/hero photo, or null
+    ...partial
+  };
+}
+
+function findRoom(id) { return state.rooms.find(r => r.id === id); }
+
+function addRoom(room) {
+  state.rooms.push(room);
+  renderRoomShape(room);
+  renderWalls();
+  updateRoomList();
+  updateEmptyState();
+  debouncedPersist();
+}
+
+function removeRoom(id) {
+  // Use splice to mutate in-place so sectionData[].rooms reference stays valid.
+  const idx = state.rooms.findIndex(r => r.id === id);
+  if (idx !== -1) state.rooms.splice(idx, 1);
+  const grp = roomLayer.findOne(`#${id}`);
+  if (grp) grp.destroy();
+  wallLayer.destroyChildren();
+  wallLayer.batchDraw();
+  roomLayer.batchDraw();
+  if (state.selectedId === id) { state.selectedId = null; closeInspector(); clearEditHandles(); }
+  updateRoomList();
+  updateEmptyState();
+  debouncedPersist();
+}
+
+// Full visual refresh: colour, stroke, points, label.
+function updateRoomShape(room) {
+  const grp = roomLayer.findOne(`#${room.id}`);
+  if (!grp) { renderRoomShape(room); return; }
+  const poly = grp.findOne('Line');
+  poly.points(room.polygonPoints);
+  poly.fill(hexToRgba(room.color, room.id === state.selectedId ? SELECT_ALPHA : ROOM_ALPHA));
+  poly.stroke(room.color);
+  refreshLabel(grp, room);
+  refreshPhotoBadge(room);
+  roomLayer.batchDraw();
+  renderWalls();
+  if (state.selectedId === room.id) showEditHandles(room);
+}
+
+// Lightweight refresh — points + label only, no style recalc.
+function refreshRoomShape(room) {
+  const grp = roomLayer.findOne(`#${room.id}`);
+  if (!grp) return;
+  grp.findOne('Line').points(room.polygonPoints);
+  refreshLabel(grp, room);
+  roomLayer.batchDraw();
+}
+
+// Update the photo-count badge position, count, and visibility.
+function refreshPhotoBadge(room) {
+  const grp = roomLayer.findOne(`#${room.id}`);
+  if (!grp) return;
+  const badge = grp.findOne('.photo-badge');
+  if (!badge) return;
+  const count = room.photos.length;
+  badge.visible(count > 0);
+  if (count > 0) {
+    badge.findOne('.badge-count').text(String(count));
+    const bb = getBoundingBox(room.polygonPoints);
+    badge.position({ x: bb.maxX, y: bb.minY });
+    // Tint circle to current room colour (may have changed)
+    badge.findOne('Circle').fill(room.color);
+  }
+  roomLayer.batchDraw();
+}
+
+// Update the text label to stay centred inside the polygon.
+function refreshLabel(grp, room) {
+  const lbl = grp.findOne('.room-label');
+  if (!lbl) return;
+  const c = polygonCentroid(room.polygonPoints);
+  lbl.text(room.roomName);
+  lbl.fill(room.color);
+  lbl.x(c.x);
+  lbl.y(c.y);
+  lbl.offsetX(lbl.width()  / 2);
+  lbl.offsetY(lbl.height() / 2);
+  // Keep the pill background in sync
+  const pill = grp.findOne('.label-pill');
+  if (pill) {
+    const pad = 6;
+    pill.width(lbl.width()  + pad * 2);
+    pill.height(lbl.height() + pad * 2);
+    pill.x(c.x - lbl.width()  / 2 - pad);
+    pill.y(c.y - lbl.height() / 2 - pad);
+  }
+}
+
+/* ── 7. Room Rendering ───────────────────────────────────── */
+function renderRoomShape(room) {
+  const grp = new Konva.Group({
+    id:        room.id,
+    draggable: state.mode === 'select',
+  });
+
+  const poly = new Konva.Line({
+    points:         room.polygonPoints,
+    fill:           hexToRgba(room.color, ROOM_ALPHA),
+    stroke:         room.color,
+    strokeWidth:    2,
+    closed:         true,
+    hitStrokeWidth: 12,
+  });
+
+  // Pill background behind the label — adapts to dark/light theme.
+  const c = polygonCentroid(room.polygonPoints);
+  const pillFill = () => state.theme === 'dark' ? 'rgba(26,29,38,0.80)' : 'rgba(255,255,255,0.80)';
+  const pill = new Konva.Rect({
+    name:         'label-pill',
+    fill:         pillFill(),
+    cornerRadius: 4,
+    listening:    false,
+  });
+
+  const lbl = new Konva.Text({
+    name:       'room-label',
+    text:       room.roomName,
+    fontSize:   12,
+    fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
+    fontStyle:  '600',
+    fill:       room.color,
+    align:      'center',
+    listening:  false,
+  });
+
+  // ── Photo-count badge (top-right corner of bounding box) ──
+  const BADGE_R = 9;
+  const bbox    = getBoundingBox(room.polygonPoints);
+  const badge   = new Konva.Group({
+    name:      'photo-badge',
+    x:         bbox.maxX,
+    y:         bbox.minY,
+    visible:   room.photos.length > 0,
+    listening: true,
+  });
+  badge.add(new Konva.Circle({
+    radius:      BADGE_R,
+    fill:        room.color,
+    stroke:      '#fff',
+    strokeWidth: 1.5,
+  }));
+  badge.add(new Konva.Text({
+    name:          'badge-count',
+    text:          String(room.photos.length),
+    fontSize:      9,
+    fontStyle:     'bold',
+    fontFamily:    '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
+    fill:          '#fff',
+    width:         BADGE_R * 2,
+    height:        BADGE_R * 2,
+    offsetX:       BADGE_R,
+    offsetY:       BADGE_R,
+    align:         'center',
+    verticalAlign: 'middle',
+    listening:     false,
+  }));
+
+  grp.add(poly, pill, lbl, badge);
+  refreshLabel(grp, room);
+
+  // Badge click → open lightbox directly (works in both editor and viewer mode)
+  badge.on('click tap', e => {
+    e.cancelBubble = true; // don't also trigger room select/inspector
+    if (room.photos.length > 0) openLightbox(room, 0);
+  });
+  badge.on('mouseenter', () => { stage.container().style.cursor = 'pointer'; });
+  badge.on('mouseleave', () => { stage.container().style.cursor = state.mode === 'select' ? 'default' : 'grab'; });
+
+  // ── Interaction ───────────────────────────────────────────
+  const modesBlocking = () => state.mode === 'draw-rect' || state.mode === 'draw-poly';
+
+  poly.on('mouseenter', () => {
+    if (modesBlocking()) return;
+    stage.container().style.cursor = state.mode === 'select' ? 'move' : 'pointer';
+    state.hoveredId = room.id;
+    if (room.id !== state.selectedId) {
+      poly.fill(hexToRgba(room.color, HOVER_ALPHA));
+      poly.strokeWidth(2.5);
+      roomLayer.batchDraw();
+    }
+  });
+
+  poly.on('mouseleave', () => {
+    if (modesBlocking()) return;
+    const cursors = { select: 'default', pan: 'grab', 'draw-rect': 'crosshair', 'draw-poly': 'crosshair' };
+    stage.container().style.cursor = cursors[state.mode] || 'default';
+    state.hoveredId = null;
+    if (room.id !== state.selectedId) {
+      poly.fill(hexToRgba(room.color, ROOM_ALPHA));
+      poly.strokeWidth(2);
+      roomLayer.batchDraw();
+    }
+  });
+
+  poly.on('click tap', (e) => {
+    if (modesBlocking()) return;
+    e.cancelBubble = true;
+    selectRoom(room.id);
+  });
+
+  // ── Dragging ──────────────────────────────────────────────
+  // Hide handles while dragging; bake the group offset back into
+  // polygonPoints on release so the shape stays in sync.
+  grp.on('dragstart', () => {
+    if (state.mode !== 'select' || state.viewMode === 'iso') { grp.stopDrag(); return; }
+    clearEditHandles();
+    stage.container().style.cursor = 'grabbing';
+  });
+
+  grp.on('dragmove', () => {
+    // Keep walls in sync during drag (optional visual nicety)
+    renderWalls();
+  });
+
+  grp.on('dragend', () => {
+    const dx = grp.x(), dy = grp.y();
+    stage.container().style.cursor = 'move';
+    if (dx === 0 && dy === 0) return;
+    // Bake the offset into the data model and reset the group transform.
+    room.polygonPoints = room.polygonPoints.map((v, i) => i % 2 === 0 ? v + dx : v + dy);
+    grp.x(0); grp.y(0);
+    grp.findOne('Line').points(room.polygonPoints);
+    refreshLabel(grp, room);
+    roomLayer.batchDraw();
+    renderWalls();
+    if (state.selectedId === room.id) showEditHandles(room);
+    debouncedPersist();
+  });
+
+  roomLayer.add(grp);
+  roomLayer.batchDraw();
+}
+
+function applySelectionStyle(id, selected) {
+  const grp = roomLayer.findOne(`#${id}`);
+  if (!grp) return;
+  const room = findRoom(id);
+  if (!room) return;
+  const poly = grp.findOne('Line');
+  poly.fill(hexToRgba(room.color, selected ? SELECT_ALPHA : ROOM_ALPHA));
+  poly.strokeWidth(selected ? 3 : 2);
+  if (selected) {
+    poly.shadowColor(room.color);
+    poly.shadowBlur(14);
+    poly.shadowOpacity(0.45);
+  } else {
+    poly.shadowBlur(0);
+    poly.shadowOpacity(0);
+  }
+  roomLayer.batchDraw();
+}
+
+/* ── Iso layer transform helpers ─────────────────────────────
+   We apply the affine skew/scale to bgLayer, wallLayer, roomLayer
+   so Konva's own hit canvas is also transformed — click areas
+   line up with the visual positions automatically.
+   editLayer and drawingLayer are left untransformed (editing is
+   disabled in iso mode anyway).
+─────────────────────────────────────────────────────────────── */
+function applyIsoTransform() {
+  [bgLayer, wallLayer, roomLayer].forEach(layer => {
+    layer.scaleY(ISO.SCALE_Y);
+    layer.skewX(ISO.SKEW_X);
+  });
+  stage.batchDraw();
+}
+
+function clearIsoTransform() {
+  [bgLayer, wallLayer, roomLayer].forEach(layer => {
+    layer.scaleY(1);
+    layer.skewX(0);
+  });
+  stage.batchDraw();
+}
+
+/* Isometric wall layer */
+function renderWalls() {
+  wallLayer.destroyChildren();
+  if (state.viewMode !== 'iso') { wallLayer.batchDraw(); return; }
+
+  state.rooms.forEach(room => {
+    const pts = room.polygonPoints;
+    const n   = pts.length / 2;
+    if (n < 3) return;
+
+    // Polygon centroid — used to determine outward-facing direction per edge.
+    let cx = 0, cy = 0;
+    for (let i = 0; i < n; i++) { cx += pts[i*2]; cy += pts[i*2+1]; }
+    cx /= n; cy /= n;
+
+    const H = ISO.WALL_H;
+
+    // Draw wall faces only for viewer-facing edges.
+    // "Viewer-facing" = the edge's outward normal has a positive Y component
+    // (faces downward in floor-plan space, toward the camera looking from above).
+    for (let i = 0; i < n; i++) {
+      const x1 = pts[i * 2],          y1 = pts[i * 2 + 1];
+      const x2 = pts[((i+1)%n) * 2],  y2 = pts[((i+1)%n) * 2 + 1];
+
+      // Edge midpoint
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      // Two candidate perpendicular normals to this edge
+      const dx = x2 - x1, dy = y2 - y1;
+      const n1x = -dy, n1y = dx;
+      // Pick the one that points away from the centroid
+      const outward = ((mx - cx) * n1x + (my - cy) * n1y) >= 0
+        ? { x: n1x, y: n1y } : { x: -n1x, y: -n1y };
+
+      // Skip edges whose outward normal points "away" from viewer (upward)
+      if (outward.y <= 0) continue;
+
+      // Wall quad: extrude the edge downward by H pixels (in floor-plan space).
+      // The iso layer transform will compress/skew these naturally.
+      // Shade varies slightly with how horizontal vs diagonal the edge is —
+      // more horizontal = slightly brighter front face.
+      const horizFactor = Math.abs(dx) / (Math.sqrt(dx*dx + dy*dy) || 1);
+      const darkenAmt = Math.round(38 + (1 - horizFactor) * 20);
+      wallLayer.add(new Konva.Line({
+        points:      [x1, y1, x2, y2, x2, y2 + H, x1, y1 + H],
+        fill:        darken(room.color, darkenAmt) + 'dd',
+        stroke:      darken(room.color, darkenAmt + 20),
+        strokeWidth: 0.5,
+        closed:      true,
+        listening:   false,
+      }));
+    }
+  });
+
+  // Make floor polygons more opaque and add drop shadow in iso mode.
+  state.rooms.forEach(room => {
+    const grp = roomLayer.findOne(`#${room.id}`);
+    if (!grp) return;
+    const poly = grp.findOne('Line');
+    const isSelected = room.id === state.selectedId;
+    poly.fill(hexToRgba(room.color, isSelected ? SELECT_ALPHA : ISO.FLOOR_ALPHA));
+    poly.shadowColor('rgba(0,0,0,0.55)');
+    poly.shadowBlur(ISO.SHADOW_BLUR);
+    poly.shadowOffsetY(ISO.SHADOW_OFFSET_Y);
+    poly.shadowOpacity(ISO.SHADOW_OPACITY);
+  });
+
+  wallLayer.batchDraw();
+  roomLayer.batchDraw();
+}
+
+function clearIsoShadows() {
+  state.rooms.forEach(room => {
+    const grp = roomLayer.findOne(`#${room.id}`);
+    if (!grp) return;
+    const poly = grp.findOne('Line');
+    const isSelected = room.id === state.selectedId;
+    // Restore normal semi-transparent fill
+    poly.fill(hexToRgba(room.color, isSelected ? SELECT_ALPHA : ROOM_ALPHA));
+    // Restore normal shadow (selection glow only)
+    poly.shadowBlur(isSelected ? 14 : 0);
+    poly.shadowOpacity(isSelected ? 0.45 : 0);
+    poly.shadowOffsetY(0);
+    poly.shadowColor(isSelected ? room.color : 'rgba(0,0,0,0)');
+  });
+  roomLayer.batchDraw();
+}
+
+/* ── 8. Selection ────────────────────────────────────────── */
+function selectRoom(id) {
+  if (state.selectedId && state.selectedId !== id) {
+    applySelectionStyle(state.selectedId, false);
+  }
+  state.selectedId = id;
+  applySelectionStyle(id, true);
+  openInspector(id);
+  updateRoomList();
+  showEditHandles(findRoom(id));
+}
+
+function deselectAll() {
+  if (state.selectedId) applySelectionStyle(state.selectedId, false);
+  state.selectedId = null;
+  closeInspector();
+  updateRoomList();
+  clearEditHandles();
+}
+
+stage.on('click tap', (e) => {
+  if (e.target === stage && state.mode === 'select') deselectAll();
+});
+
+/* ── 9. Edit Handles (vertex editing + rect resize) ─────── */
+
+function clearEditHandles() {
+  editLayer.destroyChildren();
+  editLayer.batchDraw();
+}
+
+function showEditHandles(room) {
+  clearEditHandles();
+  if (!room || state.mode !== 'select' || state.viewMode === 'iso') return;
+  if (room.isRect && room.polygonPoints.length === 8) {
+    showRectHandles(room);
+  } else {
+    showPolyHandles(room);
+  }
+}
+
+// ── Shared handle factory ─────────────────────────────────
+function makeHandle(x, y, radius, color, cursor) {
+  const h = new Konva.Circle({
+    x, y, radius,
+    fill:        '#ffffff',
+    stroke:      color,
+    strokeWidth: 2,
+    draggable:   true,
+    shadowColor: 'rgba(0,0,0,0.25)',
+    shadowBlur:  4,
+    shadowOffsetY: 1,
+  });
+  h.on('mouseenter', () => { stage.container().style.cursor = cursor; });
+  h.on('mouseleave', () => { stage.container().style.cursor = 'default'; });
+  return h;
+}
+
+// ── Polygon vertex handles ────────────────────────────────
+// One circle per vertex. Drag = move that vertex.
+// Right-click = delete vertex (min 3 vertices enforced).
+function showPolyHandles(room) {
+  const n = room.polygonPoints.length / 2;
+  for (let i = 0; i < n; i++) {
+    const vi = i * 2;
+    const h  = makeHandle(
+      room.polygonPoints[vi], room.polygonPoints[vi + 1],
+      VERT_R, room.color, 'move'
+    );
+
+    h.on('dragmove', () => {
+      const p = snapPt({ x: h.x(), y: h.y() });
+      h.position(p);
+      room.polygonPoints[vi]     = p.x;
+      room.polygonPoints[vi + 1] = p.y;
+      refreshRoomShape(room);
+      if (state.viewMode === 'iso') renderWalls();
+    });
+
+    h.on('dragend', () => { renderWalls(); debouncedPersist(); });
+
+    // Right-click deletes the vertex (keeps minimum 3).
+    h.on('contextmenu', (e) => {
+      e.evt.preventDefault();
+      if (room.polygonPoints.length <= 6) { toast('Need at least 3 vertices'); return; }
+      room.polygonPoints.splice(vi, 2);
+      refreshRoomShape(room);
+      renderWalls();
+      showEditHandles(room);
+    });
+
+    editLayer.add(h);
+  }
+  editLayer.batchDraw();
+}
+
+// ── Rectangle corner + edge handles ──────────────────────
+// pts layout: [x1,y1, x2,y1, x2,y2, x1,y2]  (indices 0-7)
+// Corners drag freely; edge-midpoints are axis-constrained.
+function showRectHandles(room) {
+  const pts = room.polygonPoints;
+
+  // Live accessors so handles always read current state.
+  const x1 = () => pts[0], y1 = () => pts[1];
+  const x2 = () => pts[4], y2 = () => pts[5];
+
+  function setX1(v) { pts[0] = v; pts[6] = v; }
+  function setY1(v) { pts[1] = v; pts[3] = v; }
+  function setX2(v) { pts[2] = v; pts[4] = v; }
+  function setY2(v) { pts[5] = v; pts[7] = v; }
+
+  // After any handle moves, sync all other handle positions.
+  function syncHandles() {
+    const ch = editLayer.getChildren();
+    // First 4 children are the corner handles (in order TL TR BR BL).
+    if (ch[0]) ch[0].position({ x: x1(), y: y1() });
+    if (ch[1]) ch[1].position({ x: x2(), y: y1() });
+    if (ch[2]) ch[2].position({ x: x2(), y: y2() });
+    if (ch[3]) ch[3].position({ x: x1(), y: y2() });
+    // Next 4 are edge midpoints (T R B L).
+    if (ch[4]) ch[4].position({ x: (x1() + x2()) / 2, y: y1() });
+    if (ch[5]) ch[5].position({ x: x2(),               y: (y1() + y2()) / 2 });
+    if (ch[6]) ch[6].position({ x: (x1() + x2()) / 2, y: y2() });
+    if (ch[7]) ch[7].position({ x: x1(),               y: (y1() + y2()) / 2 });
+    editLayer.batchDraw();
+  }
+
+  // Corners — drag freely, each corner constrains two axes of the rect.
+  const cornerDefs = [
+    { gx: x1, gy: y1, sx: setX1, sy: setY1, cur: 'nw-resize' },
+    { gx: x2, gy: y1, sx: setX2, sy: setY1, cur: 'ne-resize' },
+    { gx: x2, gy: y2, sx: setX2, sy: setY2, cur: 'se-resize' },
+    { gx: x1, gy: y2, sx: setX1, sy: setY2, cur: 'sw-resize' },
+  ];
+  cornerDefs.forEach(({ gx, gy, sx, sy, cur }) => {
+    const h = makeHandle(gx(), gy(), CORNER_R, room.color, cur);
+    h.on('dragmove', () => {
+      const p = snapPt({ x: h.x(), y: h.y() });
+      h.position(p);
+      sx(p.x); sy(p.y);
+      refreshRoomShape(room);
+      syncHandles();
+      if (state.viewMode === 'iso') renderWalls();
+    });
+    h.on('dragend', () => { renderWalls(); debouncedPersist(); });
+    editLayer.add(h);
+  });
+
+  // Edge midpoints — axis-constrained via dragBoundFunc (no jitter).
+  // dragBoundFunc works in absolute screen coordinates.
+  const edgeDefs = [
+    // Top edge: lock x to midpoint, free y
+    {
+      gx: () => (x1() + x2()) / 2, gy: y1,
+      setFree: (v) => setY1(snap(v)), freeAxis: 'y', cur: 'ns-resize',
+    },
+    // Right edge: free x, lock y to midpoint
+    {
+      gx: x2, gy: () => (y1() + y2()) / 2,
+      setFree: (v) => setX2(snap(v)), freeAxis: 'x', cur: 'ew-resize',
+    },
+    // Bottom edge: lock x to midpoint, free y
+    {
+      gx: () => (x1() + x2()) / 2, gy: y2,
+      setFree: (v) => setY2(snap(v)), freeAxis: 'y', cur: 's-resize',
+    },
+    // Left edge: free x, lock y to midpoint
+    {
+      gx: x1, gy: () => (y1() + y2()) / 2,
+      setFree: (v) => setX1(snap(v)), freeAxis: 'x', cur: 'ew-resize',
+    },
+  ];
+
+  edgeDefs.forEach(({ gx, gy, setFree, freeAxis, cur }) => {
+    const h = makeHandle(gx(), gy(), EDGE_R, room.color, cur);
+
+    // dragBoundFunc constrains the locked axis in screen space.
+    h.dragBoundFunc((absPos) => {
+      if (freeAxis === 'y') {
+        // Lock x: convert locked content-x to absolute screen-x.
+        const lockedAbsX = toAbsolute({ x: gx(), y: 0 }).x;
+        return { x: lockedAbsX, y: absPos.y };
+      } else {
+        const lockedAbsY = toAbsolute({ x: 0, y: gy() }).y;
+        return { x: absPos.x, y: lockedAbsY };
+      }
+    });
+
+    h.on('dragmove', () => {
+      setFree(freeAxis === 'y' ? h.y() : h.x());
+      refreshRoomShape(room);
+      syncHandles();
+      if (state.viewMode === 'iso') renderWalls();
+    });
+    h.on('dragend', () => { renderWalls(); debouncedPersist(); });
+    editLayer.add(h);
+  });
+
+  editLayer.batchDraw();
+}
+
+/* ── 10. Drawing Module ──────────────────────────────────── */
+
+// ── Rectangle ─────────────────────────────────────────────
+let _rectDrawing = false;
+let _rectStart   = null;
+
+stage.on('mousedown', (e) => {
+  if (state.mode !== 'draw-rect') return;
+  if (e.target !== stage) return;
+
+  _rectDrawing = true;
+  _rectStart   = snapPt(stagePointer());
+
+  state.drawing.previewRect = new Konva.Rect({
+    x: _rectStart.x, y: _rectStart.y, width: 0, height: 0,
+    fill: 'rgba(79,70,229,0.15)', stroke: '#4f46e5',
+    strokeWidth: 2, dash: [6, 4], listening: false,
+  });
+  drawingLayer.add(state.drawing.previewRect);
+  drawingLayer.batchDraw();
+});
+
+stage.on('mousemove', () => {
+  if (state.mode === 'draw-rect' && _rectDrawing && state.drawing.previewRect) {
+    const p = snapPt(stagePointer());
+    state.drawing.previewRect.setAttrs({
+      x: Math.min(p.x, _rectStart.x),
+      y: Math.min(p.y, _rectStart.y),
+      width:  Math.abs(p.x - _rectStart.x),
+      height: Math.abs(p.y - _rectStart.y),
+    });
+    drawingLayer.batchDraw();
+  }
+  if (state.mode === 'draw-poly' && state.drawing.polyPoints.length >= 2) {
+    updatePolyPreviewLine();
+  }
+});
+
+stage.on('mouseup', () => {
+  if (state.mode !== 'draw-rect' || !_rectDrawing) return;
+  _rectDrawing = false;
+
+  const p  = snapPt(stagePointer());
+  const x1 = snap(Math.min(p.x, _rectStart.x)), y1 = snap(Math.min(p.y, _rectStart.y));
+  const x2 = snap(Math.max(p.x, _rectStart.x)), y2 = snap(Math.max(p.y, _rectStart.y));
+
+  if (state.drawing.previewRect) { state.drawing.previewRect.destroy(); state.drawing.previewRect = null; }
+  drawingLayer.batchDraw();
+
+  if (Math.abs(x2 - x1) < 8 || Math.abs(y2 - y1) < 8) return; // ignore accidental clicks
+
+  const room = createRoom({ polygonPoints: [x1,y1, x2,y1, x2,y2, x1,y2], isRect: true });
+  addRoom(room);
+  setMode('select');   // switch so resize handles appear immediately
+  selectRoom(room.id);
+  toast('Room created — drag corners/edges to resize, click to edit details →');
+});
+
+// ── Polygon ───────────────────────────────────────────────
+let _lastPolyClick = 0;
+
+stage.on('click tap', (e) => {
+  if (state.mode !== 'draw-poly') return;
+  if (e.target !== stage) return;
+
+  const now = Date.now();
+  if (now - _lastPolyClick < 280) return;  // swallow 2nd click of dblclick
+  _lastPolyClick = now;
+
+  const p   = snapPt(stagePointer());
+  const pts = state.drawing.polyPoints;
+
+  // Clicking near the first vertex closes the polygon.
+  if (pts.length >= 6) {
+    const closeThresh = 18 / stage.scaleX();
+    const dx = p.x - pts[0], dy = p.y - pts[1];
+    if (Math.sqrt(dx * dx + dy * dy) < closeThresh) { finishPolygon(); return; }
+  }
+
+  pts.push(p.x, p.y);
+
+  // Vertex dot marker.
+  const dot = new Konva.Circle({
+    x: p.x, y: p.y, radius: 5,
+    fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5, listening: false,
+  });
+  // First-vertex marker is slightly larger to indicate snap-close zone.
+  if (pts.length === 2) dot.radius(7);
+
+  state.drawing.dots.push(dot);
+  drawingLayer.add(dot);
+  updatePolyPreviewLine();
+});
+
+stage.on('dblclick', () => {
+  if (state.mode !== 'draw-poly') return;
+  if (state.drawing.polyPoints.length >= 6) finishPolygon();
+});
+
+function updatePolyPreviewLine() {
+  if (state.drawing.previewLine) { state.drawing.previewLine.destroy(); state.drawing.previewLine = null; }
+  const pts = state.drawing.polyPoints;
+  if (pts.length < 2) { drawingLayer.batchDraw(); return; }
+
+  const p = snapPt(stagePointer());
+  state.drawing.previewLine = new Konva.Line({
+    points:      [...pts, p.x, p.y],
+    stroke:      '#4f46e5', strokeWidth: 2, dash: [6, 4],
+    closed: false, listening: false,
+  });
+  drawingLayer.add(state.drawing.previewLine);
+  drawingLayer.batchDraw();
+}
+
+function finishPolygon() {
+  const pts = [...state.drawing.polyPoints];
+  clearDrawingState();
+  if (pts.length < 6) return;
+  const room = createRoom({ polygonPoints: pts, isRect: false });
+  addRoom(room);
+  setMode('select');   // switch so vertex handles appear immediately
+  selectRoom(room.id);
+  toast('Polygon created — drag vertices to reshape, right-click a vertex to delete it →');
+}
+
+function cancelDrawing() {
+  clearDrawingState();
+  _rectDrawing = false;
+  _rectStart   = null;
+}
+
+function clearDrawingState() {
+  if (state.drawing.previewLine) { state.drawing.previewLine.destroy(); state.drawing.previewLine = null; }
+  if (state.drawing.previewRect) { state.drawing.previewRect.destroy(); state.drawing.previewRect = null; }
+  state.drawing.dots.forEach(d => d.destroy());
+  state.drawing.dots       = [];
+  state.drawing.polyPoints = [];
+  drawingLayer.batchDraw();
+}
+
+/* ── 10. Inspector Panel ─────────────────────────────────── */
+const inspector   = document.getElementById('inspector');
+const inpName     = document.getElementById('inp-name');
+const inpType     = document.getElementById('inp-type');
+const inpCapacity = document.getElementById('inp-capacity');
+const inpNotes    = document.getElementById('inp-notes');
+const inpEmail    = document.getElementById('inp-email');
+const photoGrid   = document.getElementById('photo-grid');
+
+function openInspector(id) {
+  const room = findRoom(id);
+  if (!room) return;
+
+  inspector.classList.add('open');
+  document.getElementById('inspector-title').textContent = room.roomName || 'Room Details';
+  document.getElementById('inspector-color-dot').style.background = room.color;
+
+  // Fill form fields (suppress change events)
+  _inspectorBinding = false;
+  inpName.value       = room.roomName;
+  inpType.value       = room.roomType;
+  inpCapacity.value   = room.capacity || '';
+  inpNotes.value      = room.notes;
+  inpEmail.value      = room.calendarResourceEmail;
+  setActiveColorSwatch(room.color);
+  document.getElementById('inp-color-custom').value = room.color;
+  _inspectorBinding = true;
+
+  renderPhotoGrid(room);
+}
+
+function closeInspector() {
+  inspector.classList.remove('open');
+}
+
+// Debounced auto-save from inspector
+let _inspectorBinding = false;
+let _saveTimer = null;
+
+function onInspectorChange() {
+  if (!_inspectorBinding || !state.selectedId) return;
+  clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(saveInspectorToRoom, 120);
+}
+
+function saveInspectorToRoom() {
+  const room = findRoom(state.selectedId);
+  if (!room) return;
+  room.roomName            = inpName.value.trim() || 'Unnamed Room';
+  room.roomType            = inpType.value;
+  room.capacity            = parseInt(inpCapacity.value) || 0;
+  room.notes               = inpNotes.value;
+  room.calendarResourceEmail = inpEmail.value.trim();
+
+  document.getElementById('inspector-title').textContent = room.roomName;
+  updateRoomShape(room);
+  updateRoomList();
+  debouncedPersist();
+}
+
+function applyColorToRoom(hex) {
+  const room = findRoom(state.selectedId);
+  if (!room) return;
+  room.color = hex;
+  document.getElementById('inspector-color-dot').style.background = hex;
+  document.getElementById('inp-color-custom').value = hex;
+  setActiveColorSwatch(hex);
+  updateRoomShape(room);
+  renderWalls();
+  debouncedPersist();
+}
+
+// Color swatches
+const colorSwatchBar = document.getElementById('color-swatches');
+PALETTE.forEach(hex => {
+  const sw = document.createElement('button');
+  sw.className    = 'color-swatch';
+  sw.style.background = hex;
+  sw.title        = hex;
+  sw.dataset.color = hex;
+  sw.setAttribute('aria-label', `Set color ${hex}`);
+  sw.addEventListener('click', () => applyColorToRoom(hex));
+  colorSwatchBar.appendChild(sw);
+});
+
+function setActiveColorSwatch(hex) {
+  colorSwatchBar.querySelectorAll('.color-swatch').forEach(s => {
+    s.classList.toggle('active', s.dataset.color === hex);
+  });
+}
+
+document.getElementById('inp-color-custom').addEventListener('input', e => {
+  applyColorToRoom(e.target.value);
+});
+
+[inpName, inpType, inpCapacity, inpNotes, inpEmail].forEach(el => {
+  el.addEventListener('input', onInspectorChange);
+  el.addEventListener('change', onInspectorChange);
+});
+
+document.getElementById('btn-close-inspector').addEventListener('click', () => {
+  deselectAll();
+});
+
+document.getElementById('btn-delete-room').addEventListener('click', () => {
+  if (!state.selectedId) return;
+  const room = findRoom(state.selectedId);
+  if (!room) return;
+  if (!confirm(`Delete "${room.roomName}"?`)) return;
+  removeRoom(state.selectedId);
+  toast('Room deleted');
+});
+
+/* ── 11. Photo Upload & Gallery ──────────────────────────── */
+document.getElementById('photo-input').addEventListener('change', async (e) => {
+  const room  = findRoom(state.selectedId);
+  if (!room) return;
+  const files = Array.from(e.target.files);
+  for (const file of files) {
+    const photo = { id: uid(), name: file.name, url: URL.createObjectURL(file) };
+    room.photos.push(photo);
+    if (room.photos.length === 1) room.primaryPhotoId = photo.id;
+    // Persist binary to IndexedDB so photos survive page reloads.
+    dbSavePhoto(photo.id, file.name, file).catch(err =>
+      console.warn('Photo DB save failed:', err)
+    );
+  }
+  renderPhotoGrid(room);
+  refreshPhotoBadge(room);
+  debouncedPersist();
+  e.target.value = '';
+});
+
+// Sort helper — primary photo always first, rest in insertion order.
+function sortedPhotos(room) {
+  if (!room.primaryPhotoId) return [...room.photos];
+  const primary = room.photos.find(p => p.id === room.primaryPhotoId);
+  const rest    = room.photos.filter(p => p.id !== room.primaryPhotoId);
+  return primary ? [primary, ...rest] : [...room.photos];
+}
+
+function setPrimaryPhoto(room, photoId) {
+  room.primaryPhotoId = room.primaryPhotoId === photoId ? null : photoId;
+  renderPhotoGrid(room);
+  debouncedPersist();
+  if (_lb.room === room) updateLightboxUI();
+}
+
+function deletePhoto(room, photoId) {
+  const photo = room.photos.find(p => p.id === photoId);
+  if (!photo) return;
+  if (photo.url) URL.revokeObjectURL(photo.url);
+  dbDeletePhoto(photoId).catch(err => console.warn('Photo DB delete failed:', err));
+  // Splice in-place to keep sectionData reference intact.
+  const idx = room.photos.findIndex(p => p.id === photoId);
+  if (idx !== -1) room.photos.splice(idx, 1);
+  // If deleted photo was primary, auto-promote next one.
+  if (room.primaryPhotoId === photoId) {
+    room.primaryPhotoId = room.photos.length ? room.photos[0].id : null;
+  }
+  renderPhotoGrid(room);
+  refreshPhotoBadge(room);
+  debouncedPersist();
+  // If lightbox is open and now out of bounds, adjust.
+  if (_lb.room === room) {
+    if (room.photos.length === 0) { closeLightbox(); }
+    else { _lb.index = Math.min(_lb.index, room.photos.length - 1); updateLightboxUI(); }
+  }
+}
+
+function renderPhotoGrid(room) {
+  const grid = document.getElementById('photo-grid');
+  const countEl = document.getElementById('photo-count');
+  grid.innerHTML = '';
+
+  const n = room.photos.length;
+  countEl.textContent = n ? `${n} photo${n > 1 ? 's' : ''}` : '';
+
+  if (n === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'photo-empty-state';
+    empty.textContent = 'No photos yet. Click "Add Photos" to upload.';
+    grid.appendChild(empty);
+    return;
+  }
+
+  sortedPhotos(room).forEach((photo, displayIdx) => {
+    const isPrimary = photo.id === room.primaryPhotoId;
+    // The display index into sortedPhotos maps to the lightbox index.
+    const lbIdx = displayIdx;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'photo-thumb' + (isPrimary ? ' is-primary' : '');
+
+    const img = document.createElement('img');
+    img.src    = photo.url;
+    img.alt    = photo.name;
+    img.loading = 'lazy';
+
+    // Click on the wrap (not on overlay buttons) opens the lightbox.
+    wrap.addEventListener('click', () => openLightbox(room, lbIdx));
+
+    // Hover overlay
+    const overlay = document.createElement('div');
+    overlay.className = 'photo-overlay';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'photo-overlay-top';
+
+    // Star / primary toggle
+    const starBtn = document.createElement('button');
+    starBtn.className = 'photo-icon-btn photo-star' + (isPrimary ? ' is-star' : '');
+    starBtn.title = isPrimary ? 'Remove as primary' : 'Set as primary';
+    starBtn.textContent = isPrimary ? '★' : '☆';
+    starBtn.addEventListener('click', ev => { ev.stopPropagation(); setPrimaryPhoto(room, photo.id); });
+
+    // Delete
+    const delBtn = document.createElement('button');
+    delBtn.className = 'photo-icon-btn';
+    delBtn.title = 'Remove photo';
+    delBtn.textContent = '✕';
+    delBtn.addEventListener('click', ev => { ev.stopPropagation(); deletePhoto(room, photo.id); });
+
+    topRow.append(starBtn, delBtn);
+    overlay.appendChild(topRow);
+    wrap.append(img, overlay);
+
+    // Primary label badge (always visible, not just on hover)
+    if (isPrimary) {
+      const tag = document.createElement('div');
+      tag.className = 'photo-primary-tag';
+      tag.textContent = 'Primary';
+      wrap.appendChild(tag);
+    }
+
+    grid.appendChild(wrap);
+  });
+}
+
+/* ── Lightbox ────────────────────────────────────────────── */
+// Centralised lightbox state — avoids scattered globals.
+const _lb = { room: null, index: 0 };
+
+function openLightbox(room, index) {
+  _lb.room  = room;
+  _lb.index = index;
+  updateLightboxUI();
+  document.getElementById('lightbox').classList.remove('hidden');
+}
+
+function closeLightbox() {
+  document.getElementById('lightbox').classList.add('hidden');
+  _lb.room  = null;
+  _lb.index = 0;
+}
+
+function navLightbox(delta) {
+  if (!_lb.room) return;
+  const sorted = sortedPhotos(_lb.room);
+  _lb.index = (_lb.index + delta + sorted.length) % sorted.length;
+  updateLightboxUI();
+}
+
+function updateLightboxUI() {
+  if (!_lb.room) return;
+  const sorted  = sortedPhotos(_lb.room);
+  const photo   = sorted[_lb.index];
+  if (!photo) return;
+
+  document.getElementById('lightbox-img').src = photo.url;
+  document.getElementById('lb-name').textContent    = photo.name;
+  document.getElementById('lb-counter').textContent = `${_lb.index + 1} / ${sorted.length}`;
+
+  const isPrimary = photo.id === _lb.room.primaryPhotoId;
+  const pb = document.getElementById('lb-primary-btn');
+  pb.textContent = isPrimary ? '★ Primary' : '☆ Set as primary';
+  pb.classList.toggle('is-primary', isPrimary);
+
+  document.getElementById('lb-prev').disabled = sorted.length <= 1;
+  document.getElementById('lb-next').disabled = sorted.length <= 1;
+}
+
+document.getElementById('lightbox-close').addEventListener('click', closeLightbox);
+document.getElementById('lb-prev').addEventListener('click', () => navLightbox(-1));
+document.getElementById('lb-next').addEventListener('click', () => navLightbox(1));
+document.getElementById('lb-primary-btn').addEventListener('click', () => {
+  if (!_lb.room) return;
+  const sorted = sortedPhotos(_lb.room);
+  const photo  = sorted[_lb.index];
+  if (!photo) return;
+  setPrimaryPhoto(_lb.room, photo.id);
+  // After toggling, re-sort means index 0 changes — keep current photo in view.
+  const newIdx = sortedPhotos(_lb.room).findIndex(p => p.id === photo.id);
+  _lb.index = Math.max(0, newIdx);
+  updateLightboxUI();
+});
+document.getElementById('lightbox').addEventListener('click', e => {
+  if (e.target === e.currentTarget) closeLightbox();
+});
+
+/* ── 12. Room List (sidebar) ─────────────────────────────── */
+function updateRoomList() {
+  const list = document.getElementById('room-list');
+  document.getElementById('room-count').textContent = state.rooms.length;
+  list.innerHTML = '';
+  state.rooms.forEach(room => {
+    const btn = document.createElement('button');
+    btn.style.cssText = `
+      display:flex;align-items:center;gap:8px;
+      width:100%;text-align:left;
+      background:${room.id === state.selectedId ? 'var(--surface2)' : 'transparent'};
+      border:1px solid ${room.id === state.selectedId ? 'var(--border)' : 'transparent'};
+      border-radius:6px;padding:6px 8px;cursor:pointer;
+      font-size:12px;font-family:var(--font);color:var(--text);
+      transition:background .1s;
+    `;
+    const dot = document.createElement('span');
+    dot.style.cssText = `width:8px;height:8px;border-radius:50%;background:${room.color};flex-shrink:0`;
+    const name = document.createElement('span');
+    name.textContent = room.roomName;
+    name.style.overflow = 'hidden';
+    name.style.textOverflow = 'ellipsis';
+    name.style.whiteSpace = 'nowrap';
+    btn.append(dot, name);
+    btn.addEventListener('click', () => selectRoom(room.id));
+    list.appendChild(btn);
+  });
+}
+
+function updateEmptyState() {
+  const es = document.getElementById('empty-state');
+  es.classList.toggle('hidden', state.rooms.length > 0 || state.pdfLoaded);
+}
+
+/* ── 13. Mode Switching ──────────────────────────────────── */
+function setMode(mode) {
+  cancelDrawing();
+  state.mode = mode;
+
+  // Toolbar button active state
+  document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
+  const btnId = { select: 'select', pan: 'pan', 'draw-rect': 'rect', 'draw-poly': 'poly' }[mode];
+  const btn = document.getElementById('btn-' + btnId);
+  if (btn) btn.classList.add('active');
+
+  // Cursor
+  const cursors = { select: 'default', pan: 'grab', 'draw-rect': 'crosshair', 'draw-poly': 'crosshair' };
+  stage.container().style.cursor = cursors[mode] || 'default';
+
+  // Stage pan (Konva built-in) only in pan mode
+  stage.draggable(mode === 'pan');
+
+  // Room groups: draggable only in select mode
+  const draggable = mode === 'select';
+  roomLayer.getChildren().forEach(grp => grp.draggable(draggable));
+
+  // Vertex / resize handles only make sense in select mode
+  if (mode !== 'select') {
+    clearEditHandles();
+  } else if (state.selectedId) {
+    showEditHandles(findRoom(state.selectedId));
+  }
+
+  // Hint bar
+  const hint = document.getElementById('cursor-hint');
+  const hints = {
+    'draw-rect': 'Click and drag to draw a rectangular room  •  Esc to cancel',
+    'draw-poly': 'Click to place vertices  •  Enter or double-click or click first vertex to close  •  Esc to cancel',
+  };
+  if (hints[mode]) {
+    hint.textContent = hints[mode];
+    hint.classList.add('visible');
+  } else {
+    hint.classList.remove('visible');
+  }
+}
+
+document.querySelectorAll('.tool-btn[data-mode]').forEach(btn => {
+  btn.addEventListener('click', () => setMode(btn.dataset.mode));
+});
+
+// Alt+drag to pan in any mode
+let _altPanActive = false, _altPanStart = null, _stagePosAtAltStart = null;
+
+stage.container().addEventListener('mousedown', (e) => {
+  if (e.altKey && state.mode !== 'pan') {
+    _altPanActive = true;
+    _altPanStart = { x: e.clientX, y: e.clientY };
+    _stagePosAtAltStart = { x: stage.x(), y: stage.y() };
+    stage.container().style.cursor = 'grabbing';
+  }
+});
+window.addEventListener('mousemove', (e) => {
+  if (!_altPanActive) return;
+  stage.x(_stagePosAtAltStart.x + (e.clientX - _altPanStart.x));
+  stage.y(_stagePosAtAltStart.y + (e.clientY - _altPanStart.y));
+  stage.batchDraw();
+});
+window.addEventListener('mouseup', () => {
+  if (_altPanActive) {
+    _altPanActive = false;
+    const cursors = { select: 'default', pan: 'grab', 'draw-rect': 'crosshair', 'draw-poly': 'crosshair' };
+    stage.container().style.cursor = cursors[state.mode] || 'default';
+  }
+});
+
+/* ── 14. Zoom & Pan ──────────────────────────────────────── */
+stage.on('wheel', (e) => {
+  e.evt.preventDefault();
+  const old = stage.scaleX();
+  const dir = e.evt.deltaY < 0 ? 1 : -1;
+  const factor = 1.08;
+  const newScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, dir > 0 ? old * factor : old / factor));
+  const ptr = stage.getPointerPosition();
+  const mouseAt = { x: (ptr.x - stage.x()) / old, y: (ptr.y - stage.y()) / old };
+  stage.scale({ x: newScale, y: newScale });
+  stage.position({ x: ptr.x - mouseAt.x * newScale, y: ptr.y - mouseAt.y * newScale });
+  stage.batchDraw();
+  updateZoomDisplay();
+});
+
+function updateZoomDisplay() {
+  document.getElementById('zoom-display').textContent = Math.round(stage.scaleX() * 100) + '%';
+}
+
+function zoomBy(factor) {
+  const old = stage.scaleX();
+  const newScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, old * factor));
+  const cx = stage.width()  / 2;
+  const cy = stage.height() / 2;
+  const mouseAt = { x: (cx - stage.x()) / old, y: (cy - stage.y()) / old };
+  stage.scale({ x: newScale, y: newScale });
+  stage.position({ x: cx - mouseAt.x * newScale, y: cy - mouseAt.y * newScale });
+  stage.batchDraw();
+  updateZoomDisplay();
+}
+
+function fitToScreen() {
+  if (state.rooms.length === 0 && !pdfBgImage) { resetView(); return; }
+
+  // Find bounding box of all content
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+  state.rooms.forEach(r => {
+    for (let i = 0; i < r.polygonPoints.length; i += 2) {
+      minX = Math.min(minX, r.polygonPoints[i]);
+      maxX = Math.max(maxX, r.polygonPoints[i]);
+      minY = Math.min(minY, r.polygonPoints[i+1]);
+      maxY = Math.max(maxY, r.polygonPoints[i+1]);
+    }
+  });
+
+  if (pdfBgImage) {
+    minX = Math.min(minX, pdfBgImage.x());
+    minY = Math.min(minY, pdfBgImage.y());
+    maxX = Math.max(maxX, pdfBgImage.x() + pdfBgImage.width());
+    maxY = Math.max(maxY, pdfBgImage.y() + pdfBgImage.height());
+  }
+
+  if (!isFinite(minX)) { resetView(); return; }
+
+  const padding = 40;
+  const sw = stage.width() - padding * 2;
+  const sh = stage.height() - padding * 2;
+  const bw = maxX - minX, bh = maxY - minY;
+  const scale = Math.min(sw / bw, sh / bh, MAX_ZOOM);
+  stage.scale({ x: scale, y: scale });
+  stage.position({
+    x: padding + (sw - bw * scale) / 2 - minX * scale,
+    y: padding + (sh - bh * scale) / 2 - minY * scale,
+  });
+  stage.batchDraw();
+  updateZoomDisplay();
+}
+
+function resetView() {
+  stage.scale({ x: 1, y: 1 });
+  stage.position({ x: 0, y: 0 });
+  stage.batchDraw();
+  updateZoomDisplay();
+}
+
+document.getElementById('btn-zoom-in').addEventListener('click',  () => zoomBy(1.2));
+document.getElementById('btn-zoom-out').addEventListener('click', () => zoomBy(1 / 1.2));
+document.getElementById('btn-fit').addEventListener('click',       fitToScreen);
+document.getElementById('btn-fit-s').addEventListener('click',     fitToScreen);
+document.getElementById('btn-reset-view').addEventListener('click', resetView);
+document.getElementById('btn-reset-s').addEventListener('click',   resetView);
+
+/* ── 15. Isometric Mode ──────────────────────────────────── */
+document.getElementById('btn-iso').addEventListener('click', () => {
+  state.viewMode = state.viewMode === 'iso' ? '2d' : 'iso';
+  const isIso = state.viewMode === 'iso';
+
+  document.getElementById('btn-iso').classList.toggle('active', isIso);
+  document.getElementById('btn-iso').setAttribute('aria-pressed', isIso);
+  document.getElementById('iso-banner').classList.toggle('hidden', !isIso);
+
+  if (isIso) {
+    // Strictly 2D edit only — disable draw tools, clear handles
+    document.getElementById('btn-rect').disabled = true;
+    document.getElementById('btn-poly').disabled = true;
+    if (state.mode === 'draw-rect' || state.mode === 'draw-poly') setMode('select');
+    clearEditHandles();
+    // Apply Konva-level affine transform so hit areas match visuals
+    applyIsoTransform();
+    renderWalls();
+  } else {
+    document.getElementById('btn-rect').disabled = false;
+    document.getElementById('btn-poly').disabled = false;
+    // Restore floors, shadows, and layer transforms
+    clearIsoShadows();
+    clearIsoTransform();
+    wallLayer.destroyChildren();
+    wallLayer.batchDraw();
+    // Re-show handles if a room is still selected
+    if (state.selectedId) showEditHandles(findRoom(state.selectedId));
+  }
+});
+
+/* ── 16. PDF Opacity ─────────────────────────────────────── */
+const pdfOpacitySlider = document.getElementById('pdf-opacity');
+const pdfOpacityVal    = document.getElementById('pdf-opacity-val');
+
+pdfOpacitySlider.addEventListener('input', () => {
+  const v = pdfOpacitySlider.value / 100;
+  pdfOpacityVal.textContent = pdfOpacitySlider.value + '%';
+  setPdfOpacity(v);
+});
+
+/* ── 17. PDF Upload ──────────────────────────────────────── */
+document.getElementById('pdf-input').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (file) loadPdf(file).then(() => updateEmptyState());
+  e.target.value = '';
+});
+
+/* ── 18. Theme ───────────────────────────────────────────── */
+function setTheme(t) {
+  state.theme = t;
+  document.documentElement.dataset.theme = t;
+  document.getElementById('btn-theme').textContent = t === 'dark' ? '☾' : '☀';
+  // Refresh pill backgrounds so they match the new theme.
+  const pillFill = t === 'dark' ? 'rgba(26,29,38,0.80)' : 'rgba(255,255,255,0.80)';
+  roomLayer.getChildren().forEach(grp => {
+    const pill = grp.findOne('.label-pill');
+    if (pill) pill.fill(pillFill);
+  });
+  roomLayer.batchDraw();
+}
+
+document.getElementById('btn-theme').addEventListener('click', () => {
+  setTheme(state.theme === 'light' ? 'dark' : 'light');
+});
+
+// Auto-detect system preference
+if (window.matchMedia('(prefers-color-scheme: dark)').matches) setTheme('dark');
+
+/* ── 19. Import / Export ─────────────────────────────────── */
+document.getElementById('btn-publish').addEventListener('click', publishHtml);
+document.getElementById('btn-export').addEventListener('click', exportJson);
+
+function exportJson() {
+  // Snapshot active section first so its rooms are current.
+  saveSection(activeSectionId);
+
+  const serializeRooms = rooms => rooms.map(r => ({
+    id:                    r.id,
+    roomName:              r.roomName,
+    roomType:              r.roomType,
+    polygonPoints:         r.polygonPoints,
+    color:                 r.color,
+    notes:                 r.notes,
+    capacity:              r.capacity,
+    calendarResourceEmail: r.calendarResourceEmail,
+    isRect:                r.isRect ?? false,
+    primaryPhotoId:        r.primaryPhotoId ?? null,
+    // Photos stored in browser IndexedDB — export metadata only.
+    photos: r.photos.map(p => ({ id: p.id, name: p.name })),
+  }));
+
+  const sections = {};
+  SECTIONS.forEach(sec => {
+    sections[sec.id] = { rooms: serializeRooms(sectionData[sec.id].rooms) };
+  });
+
+  const totalRooms = SECTIONS.reduce((n, s) => n + sectionData[s.id].rooms.length, 0);
+  const data = { version: '3.0', exportedAt: new Date().toISOString(), activeSectionId, sections };
+
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href     = url;
+  a.download = 'floor-plan-' + Date.now() + '.json';
+  a.click();
+  URL.revokeObjectURL(url);
+  toast(`Exported ${totalRooms} rooms across ${SECTIONS.length} sections`);
+}
+
+document.getElementById('import-input').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    try {
+      const data = JSON.parse(ev.target.result);
+      if (data.version === '2.0' && data.sections) {
+        // Multi-section v2 import
+        SECTIONS.forEach(sec => {
+          const saved = data.sections[sec.id];
+          if (saved && Array.isArray(saved.rooms)) {
+            importRoomsIntoSection(sec.id, saved.rooms);
+          }
+        });
+        const target = data.activeSectionId && sectionData[data.activeSectionId]
+          ? data.activeSectionId : activeSectionId;
+        saveSection(activeSectionId);
+        activeSectionId = target;
+        loadSection(activeSectionId);
+        updateFloorUI();
+        debouncedPersist();
+        const total = SECTIONS.reduce((n, s) => n + sectionData[s.id].rooms.length, 0);
+        toast(`Imported ${total} rooms`);
+      } else if (Array.isArray(data.rooms)) {
+        // Legacy v1 — import into active section
+        importRoomsIntoSection(activeSectionId, data.rooms);
+        loadSection(activeSectionId);
+        debouncedPersist();
+        toast(`Imported ${data.rooms.length} rooms into ${SECTIONS.find(s=>s.id===activeSectionId).floorLabel}`);
+      } else {
+        throw new Error('Unrecognised format');
+      }
+    } catch(err) {
+      toast('Import failed: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+});
+
+function importRoomsIntoSection(sectionId, roomsData) {
+  sectionData[sectionId].rooms = roomsData.map(r => createRoom({
+    id:                    r.id || uid(),
+    roomName:              r.roomName || 'Imported Room',
+    roomType:              r.roomType || 'office',
+    polygonPoints:         r.polygonPoints || [],
+    color:                 r.color || nextColor(),
+    notes:                 r.notes || '',
+    capacity:              r.capacity || 0,
+    calendarResourceEmail: r.calendarResourceEmail || '',
+    isRect:                r.isRect ?? false,
+    primaryPhotoId:        null,   // blob URLs are not portable across sessions
+    photos:                (r.photos || []).map(p => ({ id: p.id, name: p.name })),
+  }));
+}
+
+/* ── 20. Persistence ─────────────────────────────────────── */
+
+// ── IndexedDB — stores photo binary data so photos survive page reloads ──
+const DB_NAME    = 'OfficeFloorPlanPhotos';
+const DB_VERSION = 2;   // v2 adds the 'pdfs' store
+let _photoDB = null;
+
+async function openPhotoDB() {
+  if (_photoDB) return _photoDB;
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = e => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('photos')) {
+        db.createObjectStore('photos', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('pdfs')) {
+        db.createObjectStore('pdfs', { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = e => { _photoDB = e.target.result; resolve(_photoDB); };
+    req.onerror   = e => reject(e.target.error);
+  });
+}
+
+async function dbSavePhoto(id, name, file) {
+  const db   = await openPhotoDB();
+  const data = await file.arrayBuffer();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', 'readwrite');
+    tx.objectStore('photos').put({ id, name, data, type: file.type || 'image/jpeg' });
+    tx.oncomplete = resolve;
+    tx.onerror    = e => reject(e.target.error);
+  });
+}
+
+async function dbLoadPhoto(id) {
+  const db = await openPhotoDB();
+  return new Promise((resolve, reject) => {
+    const tx  = db.transaction('photos', 'readonly');
+    const req = tx.objectStore('photos').get(id);
+    req.onsuccess = e => resolve(e.target.result ?? null);
+    req.onerror   = e => reject(e.target.error);
+  });
+}
+
+async function dbDeletePhoto(id) {
+  const db = await openPhotoDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', 'readwrite');
+    tx.objectStore('photos').delete(id);
+    tx.oncomplete = resolve;
+    tx.onerror    = e => reject(e.target.error);
+  });
+}
+
+// ── PDF persistence (same DB, 'pdfs' store, keyed by section id) ──
+// We serialise the already-rendered offscreen canvas as JPEG so startup
+// doesn't need to re-run PDF.js — just load an image.
+async function dbSavePdf(sectionId, name, natW, natH, canvas) {
+  const db = await openPhotoDB();
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(async blob => {
+      if (!blob) { resolve(); return; }
+      const data = await blob.arrayBuffer();
+      const tx = db.transaction('pdfs', 'readwrite');
+      tx.objectStore('pdfs').put({ id: sectionId, name, natW, natH, data, type: blob.type });
+      tx.oncomplete = resolve;
+      tx.onerror    = e => reject(e.target.error);
+    }, 'image/jpeg', 0.92);
+  });
+}
+
+async function dbLoadPdf(sectionId) {
+  const db = await openPhotoDB();
+  return new Promise((resolve, reject) => {
+    const tx  = db.transaction('pdfs', 'readonly');
+    const req = tx.objectStore('pdfs').get(sectionId);
+    req.onsuccess = e => resolve(e.target.result ?? null);
+    req.onerror   = e => reject(e.target.error);
+  });
+}
+
+// Restore all section PDFs from IndexedDB on startup.
+async function restorePdfs() {
+  await openPhotoDB();
+  const jobs = SECTIONS.map(async sec => {
+    const record = await dbLoadPdf(sec.id).catch(() => null);
+    if (!record) return;
+    const blob = new Blob([record.data], { type: record.type });
+    const url  = URL.createObjectURL(blob);
+    await new Promise((resolve, reject) => {
+      const img    = new Image();
+      img.onload = () => {
+        sectionData[sec.id].pdfOffscreen = img;
+        sectionData[sec.id].pdfNatW      = record.natW;
+        sectionData[sec.id].pdfNatH      = record.natH;
+        sectionData[sec.id].pdfName      = sectionData[sec.id].pdfName || record.name;
+        URL.revokeObjectURL(url);
+        resolve();
+      };
+      img.onerror = reject;
+      img.src     = url;
+    });
+  });
+  await Promise.all(jobs);
+}
+
+// Rebuild blob URLs for all photos in all sections from IndexedDB.
+// Called once on startup after restoring room data from localStorage.
+async function restorePhotos() {
+  await openPhotoDB();
+  const jobs = [];
+  SECTIONS.forEach(sec => {
+    sectionData[sec.id].rooms.forEach(room => {
+      room.photos.forEach(photo => {
+        if (!photo.url) {
+          const p = dbLoadPhoto(photo.id).then(record => {
+            if (record) {
+              const blob = new Blob([record.data], { type: record.type });
+              photo.url  = URL.createObjectURL(blob);
+            }
+          }).catch(() => {/* photo missing from DB — leave url undefined */});
+          jobs.push(p);
+        }
+      });
+    });
+  });
+  await Promise.all(jobs);
+}
+
+// ── localStorage — stores room data + viewport for all sections ──
+const LS_KEY = 'officeFloorPlanV3';
+
+function saveToLocalStorage() {
+  try {
+    // Snapshot the active section before serialising.
+    saveSection(activeSectionId);
+
+    const payload = { activeSectionId, sections: {} };
+    SECTIONS.forEach(sec => {
+      const s = sectionData[sec.id];
+      payload.sections[sec.id] = {
+        stageX:     s.stageX,
+        stageY:     s.stageY,
+        stageScale: s.stageScale,
+        pdfOpacity: s.pdfOpacity,
+        pdfName:    s.pdfName,
+        pdfX:       s.pdfX,
+        pdfY:       s.pdfY,
+        pdfW:       s.pdfW,
+        pdfH:       s.pdfH,
+        rooms: s.rooms.map(r => ({
+          id:                    r.id,
+          roomName:              r.roomName,
+          roomType:              r.roomType,
+          polygonPoints:         r.polygonPoints,
+          color:                 r.color,
+          notes:                 r.notes,
+          capacity:              r.capacity,
+          calendarResourceEmail: r.calendarResourceEmail,
+          isRect:                r.isRect ?? false,
+          primaryPhotoId:        r.primaryPhotoId ?? null,
+          // Strip blob URLs — IndexedDB holds the actual data.
+          photos: r.photos.map(p => ({ id: p.id, name: p.name })),
+        })),
+      };
+    });
+    localStorage.setItem(LS_KEY, JSON.stringify(payload));
+  } catch (e) {
+    console.warn('localStorage save failed:', e);
+  }
+}
+
+function loadFromLocalStorage() {
+  // Try the current key first, then fall back to previous keys so old data
+  // is never silently dropped when the key name changes.
+  const keysToTry = [LS_KEY, 'officeFloorPlanV2', 'officeFloorPlanV1'];
+  let raw = null;
+  for (const k of keysToTry) {
+    raw = localStorage.getItem(k);
+    if (raw) break;
+  }
+  if (!raw) return false;
+
+  try {
+    const payload = JSON.parse(raw);
+    // Accept any version that has a sections map — future schema fields
+    // get ?? defaults so we never hard-fail on missing keys.
+    if (!payload.sections) return false;
+
+    // ── Schema migrations ──────────────────────────────────────
+    // V2→V3: Floor 2 was a single section 'f2'; now split into 'f2a'/'f2b'.
+    if (payload.sections.f2 && !payload.sections.f2a) {
+      payload.sections.f2a = payload.sections.f2;
+      delete payload.sections.f2;
+    }
+
+    SECTIONS.forEach(sec => {
+      const saved = payload.sections[sec.id];
+      if (!saved) return;
+      const s       = sectionData[sec.id];
+      s.stageX      = saved.stageX     ?? 0;
+      s.stageY      = saved.stageY     ?? 0;
+      s.stageScale  = saved.stageScale ?? 1;
+      s.pdfOpacity  = saved.pdfOpacity ?? 0.85;
+      s.pdfName     = saved.pdfName    ?? null;
+      s.pdfX        = saved.pdfX       ?? null;
+      s.pdfY        = saved.pdfY       ?? null;
+      s.pdfW        = saved.pdfW       ?? null;
+      s.pdfH        = saved.pdfH       ?? null;
+      // createRoom preserves all saved fields, including id.
+      s.rooms       = (saved.rooms || []).map(r => createRoom(r));
+    });
+
+    if (payload.activeSectionId && sectionData[payload.activeSectionId]) {
+      activeSectionId = payload.activeSectionId;
+    }
+    return true;
+  } catch (e) {
+    console.warn('localStorage load failed:', e);
+    return false;
+  }
+}
+
+// Debounced save — called after any state change worth persisting.
+let _persistTimer = null;
+function debouncedPersist() {
+  clearTimeout(_persistTimer);
+  _persistTimer = setTimeout(saveToLocalStorage, 600);
+}
+
+/* ── 21. Publish — self-contained HTML export ────────────── */
+
+// Safe chunked base64 encoding (avoids call-stack overflow on large buffers).
+function arrayBufferToBase64(buffer) {
+  const bytes  = new Uint8Array(buffer);
+  const CHUNK  = 8192;
+  let binary   = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
+  }
+  return btoa(binary);
+}
+
+async function publishHtml() {
+  const btn = document.getElementById('btn-publish');
+  btn.disabled = true;
+  btn.textContent = '⏳ Building…';
+
+  try {
+    // Snapshot active section so its latest state is in sectionData.
+    saveSection(activeSectionId);
+
+    // ── Collect room data for every section ──────────────────
+    const serRoom = r => ({
+      id: r.id, roomName: r.roomName, roomType: r.roomType,
+      polygonPoints: r.polygonPoints, color: r.color, notes: r.notes,
+      capacity: r.capacity, calendarResourceEmail: r.calendarResourceEmail,
+      isRect: r.isRect ?? false, primaryPhotoId: r.primaryPhotoId ?? null,
+      photos: r.photos.map(p => ({ id: p.id, name: p.name })),
+    });
+
+    const sections = {};
+    for (const sec of SECTIONS) {
+      const s = sectionData[sec.id];
+      sections[sec.id] = {
+        pdfDataUrl: null, pdfNatW: s.pdfNatW, pdfNatH: s.pdfNatH,
+        pdfName: s.pdfName, pdfOpacity: s.pdfOpacity,
+        pdfX: s.pdfX, pdfY: s.pdfY, pdfW: s.pdfW, pdfH: s.pdfH,
+        stageX: s.stageX, stageY: s.stageY, stageScale: s.stageScale,
+        rooms: s.rooms.map(serRoom),
+      };
+
+      // Embed PDF as base64 JPEG data URL.
+      const pdfRec = await dbLoadPdf(sec.id).catch(() => null);
+      if (pdfRec) {
+        const b64 = arrayBufferToBase64(pdfRec.data);
+        sections[sec.id].pdfDataUrl = `data:${pdfRec.type};base64,${b64}`;
+      }
+    }
+
+    // ── Collect every photo referenced by any room ────────────
+    const photos = {};
+    for (const sec of SECTIONS) {
+      for (const room of sectionData[sec.id].rooms) {
+        for (const photo of room.photos) {
+          if (photos[photo.id]) continue;
+          const rec = await dbLoadPhoto(photo.id).catch(() => null);
+          if (rec) {
+            const b64 = arrayBufferToBase64(rec.data);
+            photos[photo.id] = `data:${rec.type};base64,${b64}`;
+          }
+        }
+      }
+    }
+
+    const payload = JSON.stringify({ version: 'published', activeSectionId, sections, photos });
+
+    // ── Fetch the editor HTML source and inject the payload ───
+    const source = await fetch(window.location.pathname).then(r => r.text());
+    const tag = '<scr' + 'ipt id="embedded-data" type="application/json">';
+    const endTag = '<' + '/sc' + 'ript>';
+    const published = source.replace(
+      tag + endTag,
+      tag + payload + endTag
+    );
+
+    if (!published.includes('"version":"published"')) {
+      throw new Error('Could not inject data — embedded-data tag not found in source.');
+    }
+
+    // ── Download ──────────────────────────────────────────────
+    const blob = new Blob([published], { type: 'text/html' });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href     = url;
+    a.download = 'office-floorplan-published.html';
+    a.click();
+    URL.revokeObjectURL(url);
+
+    const totalRooms  = SECTIONS.reduce((n, s) => n + sectionData[s.id].rooms.length, 0);
+    const totalPhotos = Object.keys(photos).length;
+    toast(`Published! ${totalRooms} rooms · ${totalPhotos} photos baked in. Commit the file to GitHub.`);
+  } catch (e) {
+    toast('Publish failed: ' + e.message);
+    console.error(e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🌐 Publish to HTML';
+  }
+}
+
+/* ── 22. Keyboard Shortcuts ──────────────────────────────── */
+document.addEventListener('keydown', (e) => {
+  // Lightbox takes full keyboard focus when open.
+  if (!document.getElementById('lightbox').classList.contains('hidden')) {
+    if (e.key === 'ArrowLeft')  navLightbox(-1);
+    if (e.key === 'ArrowRight') navLightbox(1);
+    if (e.key === 'Escape')     closeLightbox();
+    return;
+  }
+
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+
+  switch (e.key) {
+    case 'v': case 'V': setMode('select');    break;
+    case 'h': case 'H': setMode('pan');       break;
+    case 'r': case 'R': setMode('draw-rect'); break;
+    case 'p': case 'P': setMode('draw-poly'); break;
+    case 'f': case 'F': fitToScreen();        break;
+    case 'i': case 'I': document.getElementById('btn-iso').click();  break;
+    case 's': case 'S': document.getElementById('btn-snap').click(); break;
+
+    case 'Enter':
+      // Complete an in-progress polygon.
+      if (state.mode === 'draw-poly' && state.drawing.polyPoints.length >= 6) {
+        finishPolygon();
+      }
+      break;
+
+    case 'Escape':
+      if (state.mode === 'draw-rect' || state.mode === 'draw-poly') {
+        // Cancel current drawing and return to select mode.
+        cancelDrawing();
+        setMode('select');
+      } else {
+        deselectAll();
+      }
+      break;
+
+    case 'Delete':
+    case 'Backspace':
+      if (state.selectedId) document.getElementById('btn-delete-room').click();
+      break;
+
+    case '=': case '+': zoomBy(1.2);     break;
+    case '-': case '_': zoomBy(1 / 1.2); break;
+  }
+});
+
+/* ── 21. Snap toggle ─────────────────────────────────────── */
+document.getElementById('btn-snap').addEventListener('click', () => {
+  state.snapping = !state.snapping;
+  const btn = document.getElementById('btn-snap');
+  btn.classList.toggle('active', state.snapping);
+  btn.setAttribute('aria-pressed', state.snapping);
+  toast(state.snapping ? 'Snapping on — 8 px grid' : 'Snapping off');
+});
+
+/* ── 21. Seed Data ───────────────────────────────────────── */
+function loadSeedData() {
+  // Position rooms visually in the canvas center area
+  const cx = 400, cy = 300;
+
+  const seeds = [
+    {
+      roomName: 'Conference Room A',
+      roomType: 'conference',
+      color:    '#4f46e5',
+      capacity: 12,
+      isRect:   true,
+      notes:    'Main conference room. AV equipment available.',
+      calendarResourceEmail: 'conf-a@yourcompany.com',
+      polygonPoints: [
+        cx - 230, cy - 160,
+        cx - 10,  cy - 160,
+        cx - 10,  cy - 30,
+        cx - 230, cy - 30,
+      ],
+    },
+    {
+      roomName: 'Open Office',
+      roomType: 'open-space',
+      color:    '#10b981',
+      capacity: 24,
+      isRect:   true,
+      notes:    'Hot-desk seating area. 24 workstations.',
+      calendarResourceEmail: '',
+      polygonPoints: [
+        cx + 10,  cy - 160,
+        cx + 250, cy - 160,
+        cx + 250, cy + 80,
+        cx + 10,  cy + 80,
+      ],
+    },
+    {
+      roomName: 'Reception',
+      roomType: 'lobby',
+      color:    '#f59e0b',
+      capacity: 6,
+      isRect:   false,
+      notes:    'Front reception and waiting area.',
+      calendarResourceEmail: '',
+      polygonPoints: [
+        cx - 230, cy - 10,
+        cx - 10,  cy - 10,
+        cx - 10,  cy + 120,
+        cx - 120, cy + 160,
+        cx - 230, cy + 120,
+      ],
+    },
+  ];
+
+  seeds.forEach(seed => {
+    const room = createRoom(seed);
+    state.rooms.push(room);
+    renderRoomShape(room);
+  });
+
+  roomLayer.batchDraw();
+  updateRoomList();
+  updateEmptyState();
+}
+
+/* ── 22. Init ────────────────────────────────────────────── */
+(async function init() {
+  setMode('select');
+  updateZoomDisplay();
+
+  // ── Published mode: data is baked into the HTML file ─────
+  const embeddedEl   = document.getElementById('embedded-data');
+  const embeddedText = embeddedEl ? embeddedEl.textContent.trim() : '';
+
+  if (embeddedText) {
+    try {
+      const embedded = JSON.parse(embeddedText);
+      if (embedded.version === 'published' && embedded.sections) {
+        // Viewer mode unless the URL has #edit
+        if (window.location.hash !== '#edit') {
+          document.body.classList.add('viewer-mode');
+        }
+
+        activeSectionId = embedded.activeSectionId || 'f1';
+
+        for (const sec of SECTIONS) {
+          const saved = embedded.sections[sec.id];
+          if (!saved) continue;
+          const s       = sectionData[sec.id];
+          s.pdfNatW     = saved.pdfNatW    || 0;
+          s.pdfNatH     = saved.pdfNatH    || 0;
+          s.pdfName     = saved.pdfName    || null;
+          s.pdfOpacity  = saved.pdfOpacity ?? 0.85;
+          s.pdfX        = saved.pdfX       ?? null;
+          s.pdfY        = saved.pdfY       ?? null;
+          s.pdfW        = saved.pdfW       ?? null;
+          s.pdfH        = saved.pdfH       ?? null;
+          s.stageX      = saved.stageX     ?? 0;
+          s.stageY      = saved.stageY     ?? 0;
+          s.stageScale  = saved.stageScale ?? 1;
+
+          // Restore PDF from embedded data URL.
+          if (saved.pdfDataUrl) {
+            await new Promise(resolve => {
+              const img  = new Image();
+              img.onload = () => { s.pdfOffscreen = img; resolve(); };
+              img.onerror = resolve; // skip silently on error
+              img.src    = saved.pdfDataUrl;
+            });
+          }
+
+          // Restore rooms, attaching photo URLs from the embedded photo map.
+          s.rooms = (saved.rooms || []).map(r => {
+            const room = createRoom(r);
+            room.photos = (r.photos || []).map(p => ({
+              ...p,
+              url: embedded.photos[p.id] || null,
+            }));
+            return room;
+          });
+        }
+
+        loadSection(activeSectionId);
+        updateFloorUI();
+        state.rooms.forEach(room => refreshPhotoBadge(room));
+        setTimeout(fitToScreen, 50);
+        updateEmptyState();
+        return; // skip editor-mode init below
+      }
+    } catch (e) {
+      console.warn('Embedded data parse error:', e);
+    }
+  }
+
+  // ── Editor mode ───────────────────────────────────────────
+  const hadSavedData = loadFromLocalStorage();
+
+  if (hadSavedData) {
+    await Promise.all([restorePdfs(), restorePhotos()]);
+    loadSection(activeSectionId);
+    updateFloorUI();
+    state.rooms.forEach(room => refreshPhotoBadge(room));
+    setTimeout(fitToScreen, 50);
+  } else {
+    state.rooms = sectionData[activeSectionId].rooms;
+    loadSeedData();
+    fitToScreen();
+    updateFloorUI();
+  }
+
+  updateEmptyState();
+})();
+</script>
+</body>
+</html>
