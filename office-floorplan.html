@@ -25,6 +25,11 @@
   <!-- Konva 9.3.14 -->
   <script src="https://unpkg.com/konva@9.3.14/konva.min.js"></script>
 
+  <!-- Inter font -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
   <style>
     /* ── Reset & tokens ───────────────────────────────────── */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -36,7 +41,7 @@
       --border:    #dde1e9;
       --text:      #1a1d23;
       --text2:     #5a6072;
-      --accent:    #4f46e5;
+      --accent:    #306BEA;
       --accent-h:  #4338ca;
       --danger:    #ef4444;
       --success:   #10b981;
@@ -46,7 +51,7 @@
       --sidebar-w: 256px;
       --inspector-w: 300px;
       --toolbar-h: 52px;
-      --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
     [data-theme="dark"] {
       --bg:        #0f1117;
@@ -138,7 +143,7 @@
     #iso-banner {
       position: absolute;
       top: 0; left: 0; right: 0;
-      background: rgba(79,70,229,.88);
+      background: rgba(48,107,234,.88);
       color: #fff;
       font-size: 11px;
       font-weight: 600;
@@ -235,7 +240,7 @@
     }
     .form-input:focus, .form-select:focus, .form-textarea:focus {
       border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(79,70,229,.15);
+      box-shadow: 0 0 0 3px rgba(48,107,234,.15);
     }
     .form-textarea { min-height: 68px; resize: vertical; }
     .form-select { cursor: pointer; }
@@ -392,7 +397,7 @@
       cursor: pointer;
       transition: border-color .15s, background .15s;
     }
-    .upload-zone:hover { border-color: var(--accent); background: rgba(79,70,229,.04); }
+    .upload-zone:hover { border-color: var(--accent); background: rgba(48,107,234,.04); }
     .upload-zone-icon { font-size: 24px; margin-bottom: 4px; }
     .upload-zone-text { font-size: 12px; color: var(--text2); }
     .upload-zone-sub  { font-size: 11px; color: var(--text2); opacity: .7; }
@@ -451,6 +456,9 @@
       color: var(--text2);
       border-color: transparent;
     }
+    /* Room Availability: hide raw input, show clickable link instead */
+    .viewer-mode #inp-email { display: none !important; }
+    .viewer-mode #inp-email-link { display: block !important; }
 
     /* ── Misc ─────────────────────────────────────────────── */
     .hidden { display: none !important; }
@@ -620,10 +628,8 @@
       </button>
     </div>
 
-    <div class="toolbar-sep"></div>
-
-    <button class="btn btn-ghost btn-icon" id="btn-iso"  title="Toggle isometric 2.5D view (I)" aria-pressed="false">⧉</button>
-    <button class="btn btn-ghost btn-icon" id="btn-snap" title="Toggle 8 px grid snapping (S)"  aria-pressed="false">⊞</button>
+    <button class="btn btn-ghost btn-icon hidden" id="btn-iso"  title="Toggle isometric 2.5D view (I)" aria-pressed="false">⧉</button>
+    <button class="btn btn-ghost btn-icon hidden" id="btn-snap" title="Toggle 8 px grid snapping (S)"  aria-pressed="false">⊞</button>
 
     <div class="toolbar-right">
       <!-- Zoom controls -->
@@ -777,10 +783,11 @@
           <textarea class="form-textarea" id="inp-notes" placeholder="Add notes about this room…"></textarea>
         </div>
 
-        <!-- Calendar Resource Email -->
+        <!-- Room Availability -->
         <div class="form-group">
-          <label class="form-label" for="inp-email">Calendar Resource Email</label>
-          <input class="form-input" id="inp-email" type="email" placeholder="conf-a@company.com" autocomplete="off" />
+          <label class="form-label" for="inp-email">Room Availability</label>
+          <input class="form-input" id="inp-email" type="url" placeholder="https://calendar.google.com/..." autocomplete="off" />
+          <a id="inp-email-link" href="#" target="_blank" rel="noopener" style="display:none;margin-top:4px;font-size:13px;color:var(--accent);word-break:break-all;">View Calendar →</a>
         </div>
 
         <div class="divider"></div>
@@ -838,7 +845,7 @@ const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf
 pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
 
 const PALETTE = [
-  '#4f46e5','#0ea5e9','#10b981','#f59e0b',
+  '#306BEA','#0ea5e9','#10b981','#f59e0b',
   '#ef4444','#8b5cf6','#ec4899','#f97316',
   '#14b8a6','#84cc16'
 ];
@@ -1358,8 +1365,22 @@ function refreshPhotoBadge(room) {
 function refreshLabel(grp, room) {
   const lbl = grp.findOne('.room-label');
   if (!lbl) return;
-  const c = polygonCentroid(room.polygonPoints);
+  const c    = polygonCentroid(room.polygonPoints);
+  const bb   = getBoundingBox(room.polygonPoints);
+  const roomW = bb.maxX - bb.minX;
+  const roomH = bb.maxY - bb.minY;
+
+  // Scale font to fit inside the room with padding; clamp 8–18px.
+  const maxW   = roomW * 0.80;
+  const maxH   = roomH * 0.55;
+  let   fs     = 18;
+  lbl.fontSize(fs);
   lbl.text(room.roomName);
+  while (fs > 8 && (lbl.width() > maxW || lbl.height() > maxH)) {
+    fs -= 1;
+    lbl.fontSize(fs);
+  }
+
   lbl.fill(room.color);
   lbl.x(c.x);
   lbl.y(c.y);
@@ -1405,8 +1426,8 @@ function renderRoomShape(room) {
   const lbl = new Konva.Text({
     name:       'room-label',
     text:       room.roomName,
-    fontSize:   12,
-    fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
+    fontSize:   14,
+    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
     fontStyle:  '600',
     fill:       room.color,
     align:      'center',
@@ -1434,7 +1455,7 @@ function renderRoomShape(room) {
     text:          String(room.photos.length),
     fontSize:      9,
     fontStyle:     'bold',
-    fontFamily:    '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
+    fontFamily:    'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
     fill:          '#fff',
     width:         BADGE_R * 2,
     height:        BADGE_R * 2,
@@ -1866,7 +1887,7 @@ stage.on('mousedown', (e) => {
 
   state.drawing.previewRect = new Konva.Rect({
     x: _rectStart.x, y: _rectStart.y, width: 0, height: 0,
-    fill: 'rgba(79,70,229,0.15)', stroke: '#4f46e5',
+    fill: 'rgba(48,107,234,0.15)', stroke: '#306BEA',
     strokeWidth: 2, dash: [6, 4], listening: false,
   });
   drawingLayer.add(state.drawing.previewRect);
@@ -1935,7 +1956,7 @@ stage.on('click tap', (e) => {
   // Vertex dot marker.
   const dot = new Konva.Circle({
     x: p.x, y: p.y, radius: 5,
-    fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5, listening: false,
+    fill: '#306BEA', stroke: '#fff', strokeWidth: 1.5, listening: false,
   });
   // First-vertex marker is slightly larger to indicate snap-close zone.
   if (pts.length === 2) dot.radius(7);
@@ -1958,7 +1979,7 @@ function updatePolyPreviewLine() {
   const p = snapPt(stagePointer());
   state.drawing.previewLine = new Konva.Line({
     points:      [...pts, p.x, p.y],
-    stroke:      '#4f46e5', strokeWidth: 2, dash: [6, 4],
+    stroke:      '#306BEA', strokeWidth: 2, dash: [6, 4],
     closed: false, listening: false,
   });
   drawingLayer.add(state.drawing.previewLine);
@@ -2015,6 +2036,13 @@ function openInspector(id) {
   inpCapacity.value   = room.capacity || '';
   inpNotes.value      = room.notes;
   inpEmail.value      = room.calendarResourceEmail;
+  const emailLink = document.getElementById('inp-email-link');
+  if (room.calendarResourceEmail) {
+    emailLink.href = room.calendarResourceEmail;
+    emailLink.style.display = '';
+  } else {
+    emailLink.style.display = 'none';
+  }
   setActiveColorSwatch(room.color);
   document.getElementById('inp-color-custom').value = room.color;
   _inspectorBinding = true;
@@ -3046,7 +3074,7 @@ function loadSeedData() {
     {
       roomName: 'Conference Room A',
       roomType: 'conference',
-      color:    '#4f46e5',
+      color:    '#306BEA',
       capacity: 12,
       isRect:   true,
       notes:    'Main conference room. AV equipment available.',
